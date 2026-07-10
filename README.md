@@ -1,2 +1,2 @@
-# GUI-sama-Discord
-Discord Bot for GUI-sama AI. Self Hosted on the Computer
+# GUI AI
+AI GUI-sama via Discord Integration. Self Hosted on the Computer
