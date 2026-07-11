@@ -1,30 +1,24 @@
-from duckduckgo_search import DDGS
+from ddgs import DDGS
 
-def search_web(query, max_results=5):
+def search_web(query: str, max_results: int = 5):
+    """
+    Searches DuckDuckGo and returns formatted search results.
+    """
+
+    results_text = []
 
     with DDGS() as ddgs:
+        results = ddgs.text(query, max_results=max_results)
 
-        results = list(ddgs.text(
-            query,
-            max_results=max_results
-        ))
+        for result in results:
+            title = result.get("title", "")
+            body = result.get("body", "")
+            href = result.get("href", "")
 
-    formatted = ""
+            results_text.append(
+                f"Title: {title}\n"
+                f"Snippet: {body}\n"
+                f"URL: {href}"
+            )
 
-    for i, result in enumerate(results, 1):
-
-        formatted += f"""
-Result {i}
-
-Title:
-{result['title']}
-
-Snippet:
-{result['body']}
-
-Source:
-{result['href']}
-
-"""
-
-    return formatted
+    return "\n\n".join(results_text)

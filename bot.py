@@ -6,6 +6,12 @@ import discord
 import os
 from discord import app_commands
 
+discord.opus.load_opus(
+    r"C:\opus\opus.dll"
+)
+import time
+import asyncio
+
 # ==============================
 # Environment
 # ==============================
@@ -16,7 +22,7 @@ from dotenv import load_dotenv
 # AI Imports
 # ==============================
 
-from ai import ask_ai
+from ai import ask_ai, should_search
 
 # ==============================
 # Web Search
@@ -43,6 +49,15 @@ from memory.short_term import (
 )
 
 # ==============================
+# TTS and STT
+# ==============================
+
+import discord.ext.voice_recv as voice_recv
+from voice.player import speak
+from voice.receiver import AudioReceiver
+from voice.stt import transcribe_audio
+
+# ==============================
 # Initialization
 # ==============================
 
@@ -53,16 +68,18 @@ TOKEN = os.getenv("DISCORD_TOKEN")
 init_memory()
 init_short_term()
 
+print("Opus loaded:",discord.opus.is_loaded())
+
 # ==============================
 # Discord Client
 # ==============================
 
 intents = discord.Intents.default()
+
 intents.message_content = True
+intents.voice_states = True
 
 client = discord.Client(intents=intents)
-
-
 tree = app_commands.CommandTree(client)
 
 # ==============================
@@ -75,16 +92,13 @@ def build_memory_context(user_id):
     if not memories:
         return ""
 
-
-    return """
-You remember these things about the user:
-
-""" + "\n".join(
-        f"- {memory}"
-        for memory in memories
+    return (
+        "You remember these things about the user:\n\n"
+        + "\n".join(f"- {memory}" for memory in memories)
     )
 
-def save_conversation_memory(user_id,user_message,ai_reply):
+
+def save_conversation_memory(user_id, user_message, ai_reply):
     conversation = f"""
 User:
 {user_message}
@@ -93,9 +107,7 @@ Assistant:
 {ai_reply}
 """
 
-    memories = extract_memory(
-        conversation
-    )
+    memories = extract_memory(conversation)
 
     for memory in memories:
         add_memory(
@@ -105,52 +117,60 @@ Assistant:
             memory["importance"]
         )
 
+
 def save_chat_history(user_id, user_message, ai_reply):
+    add_short_term(user_id, "user", user_message)
+    add_short_term(user_id, "assistant", ai_reply)
 
-    # Short-term memory
-    add_short_term(
-        user_id,
-        "user",
-        user_message
-    )
-
-    add_short_term(
-        user_id,
-        "assistant",
-        ai_reply
-    )
-
-
-    # Long-term memory extraction
     save_conversation_memory(
         user_id,
         user_message,
         ai_reply
     )
 
-def create_prompt(user_id,message):
+
+def create_prompt(user_id, message):
     long_term = build_memory_context(user_id)
     short_term = get_short_term(user_id)
+
     conversation = ""
 
     if short_term:
         conversation = "\nRecent Conversation:\n"
 
-        for role,text in short_term:
-            conversation += f"""
+        for role, text in short_term:
+            conversation += f"\n{role}:\n{text}\n"
 
-{role}:
-{text}
-"""
     return f"""
 {long_term}
+
 {conversation}
+
 Current User Message:
 {message}
 """
 
+
 # ==============================
-# Bot Ready
+# Helper
+# ==============================
+
+def generate_reply(user_id, prompt, image_bytes):
+    web_results = ""
+
+    if should_search(prompt):
+        print("Searching the web...")
+        web_results = search_web(prompt)
+
+    return ask_ai(
+        text=prompt,
+        image_bytes=image_bytes,
+        web_results=web_results
+    )
+
+
+# ==============================
+# Ready
 # ==============================
 
 @client.event
@@ -158,59 +178,64 @@ async def on_ready():
     await tree.sync()
     print(f"Logged in as {client.user}")
 
+
 # ==============================
-# Message Handler
+# Messages
 # ==============================
 
 @client.event
 async def on_message(message):
 
-
-    # Ignore itself
     if message.author == client.user:
         return
 
-    user_id = str(
-        message.author.id
-    )
-
-    # ==============================
-    # Image Handling
-    # ==============================
+    user_id = str(message.author.id)
 
     image_bytes = None
 
     if message.attachments:
         attachment = message.attachments[0]
 
-        if (attachment.content_type and attachment.content_type.startswith("image/")):
+        if (
+            attachment.content_type
+            and attachment.content_type.startswith("image/")
+        ):
             image_bytes = await attachment.read()
 
-    # ==============================
-    # Direct Messages
-    # ==============================
+    # ==========================
+    # DM
+    # ==========================
 
-    if isinstance(message.channel,discord.DMChannel):
-        prompt = create_prompt(user_id,message.content)
+    if isinstance(message.channel, discord.DMChannel):
+
+        prompt = create_prompt(
+            user_id,
+            message.content
+        )
 
         async with message.channel.typing():
-            reply = ask_ai(text=prompt,image_bytes=image_bytes)
+            reply = generate_reply(
+                user_id,
+                prompt,
+                image_bytes
+            )
 
         await message.channel.send(reply)
+
         save_chat_history(
             user_id,
             message.content,
             reply
         )
 
-        save_conversation_memory(user_id,message.content,reply)
         return
 
-    # ==============================
-    # Server Mentions
-    # ==============================
+    # ==========================
+    # Mention
+    # ==========================
 
     if client.user in message.mentions:
+
         clean_message = message.content
 
         for mention in message.mentions:
@@ -220,63 +245,127 @@ async def on_message(message):
             )
 
         clean_message = clean_message.strip()
-        prompt = create_prompt(user_id,clean_message)
+
+        prompt = create_prompt(
+            user_id,
+            clean_message
+        )
 
         async with message.channel.typing():
-            reply = ask_ai(text=prompt,image_bytes=image_bytes)
+            reply = generate_reply(
+                user_id,
+                prompt,
+                image_bytes
+            )
 
         await message.channel.send(reply)
+
         save_chat_history(
             user_id,
             clean_message,
             reply
         )
+
         return
 
-    # ==============================
-    # Web Search
-    # ==============================
+async def monitor_voice(receiver):
 
-    if message.content.startswith("/search"):
-        query = (
-            message.content
-            .replace("/search", "")
-            .strip()
-        )
+    while True:
 
-        search_results = search_web(query)
-        reply = ask_ai(query,search_results)
-        await message.channel.send(reply)
-        save_conversation_memory(user_id,query,reply)
-        
-        return
+        await asyncio.sleep(10)
+
+        for user_id in list(receiver.audio_data.keys()):
+
+            chunks = len(
+                receiver.audio_data[user_id]
+            )
+
+            print(
+                "Current chunks:",
+                chunks
+            )
+
+            if chunks > 0:
+
+                filename = receiver.save_user_audio(
+                    user_id
+                )
+
+                if filename:
+
+                    print(
+                        "Audio saved:",
+                        filename
+                    )
+
+                    text = transcribe_audio(
+                        filename
+                    )
+
+                    print(
+                        "User said:",
+                        text
+                    )
 
 # ==============================
 # Slash Commands
 # ==============================
 
-@tree.command(name="ping",description="Replies with pong")
+@tree.command(
+    name="ping",
+    description="Replies with pong"
+)
 async def ping(interaction: discord.Interaction):
-    await interaction.response.send_message(
-        "Pong!"
-    )
+    await interaction.response.send_message("Pong!")
 
-@tree.command(name="summon",description="Summons the AI into your voice channel")
-async def summon(interaction: discord.Interaction):
+
+@tree.command(
+    name="summon",
+    description="Summons the AI into your voice channel"
+)
+async def summon(interaction):
+    await interaction.response.defer()
     if not interaction.user.voice:
+        await interaction.followup.send("Join a voice channel first")
+        return
+
+    channel = interaction.user.voice.channel
+
+    vc = await channel.connect(cls=voice_recv.VoiceRecvClient)
+
+    receiver = AudioReceiver()
+
+    vc.listen(receiver)
+
+    await interaction.followup.send("Listening")
+
+@tree.command(
+    name="savevoice",
+    description="Save received voice"
+)
+async def savevoice(interaction: discord.Interaction):
+
+    vc = interaction.guild.voice_client
+
+    if not vc:
         await interaction.response.send_message(
-            "You need to be in a voice channel first!"
+            "Not connected"
         )
         return
 
-    voice_channel = interaction.user.voice.channel
-    await voice_channel.connect()
-    await interaction.response.send_message(
-        f"Summoned into {voice_channel.name}!"
-    )
+
+    sink = vc.sink
+
+
+    if sink:
+        filename = sink.save_audio()
+
+        await interaction.response.send_message(
+            f"Saved {filename}"
+        )
 
 # ==============================
-# Start Bot
+# Start
 # ==============================
 
 client.run(TOKEN)
