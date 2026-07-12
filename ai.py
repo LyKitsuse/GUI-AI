@@ -1,5 +1,7 @@
 from openai import OpenAI
 import base64
+import json
+from datetime import datetime
 
 client = OpenAI(
     base_url="http://localhost:1234/v1",
@@ -10,26 +12,46 @@ with open("personality.txt", "r", encoding="utf-8") as f:
     personality = f.read()
 
 
-def should_search(user_message: str) -> bool:
+def should_search(user_message: str):
+
     prompt = f"""
-You are an AI deciding whether you need to use the internet.
+You are an AI deciding whether internet search is needed.
 
-Reply with ONLY one word:
+Return ONLY valid JSON.
+No markdown.
+No explanation.
 
-YES
-NO
+Format:
 
-Use the internet only if the user's request requires:
-- Current or recent information
-- Facts you may not reliably know
+If search is needed:
+{{
+    "search": true,
+    "query": "what to search"
+}}
+
+If search is not needed:
+{{
+    "search": false,
+    "query": ""
+}}
+
+Use search for:
+- Current events
+- Recent information
 - News
 - Weather
 - Prices
 - Sports results
-- Research
-- Detailed factual information beyond your knowledge
+- Things that may have changed
+- Information you are unsure about
 
-User:
+Do NOT search for:
+- Casual conversation
+- Personal opinions
+- Creative writing
+- General knowledge you already know
+
+User message:
 {user_message}
 """
 
@@ -40,17 +62,34 @@ User:
                 "role": "user",
                 "content": prompt
             }
-        ]
+        ],
+        temperature=0
     )
 
-    reply = response.choices[0].message.content.strip().upper()
+    import json
 
-    print(f"[Search Decision] {reply}")
+    result = response.choices[0].message.content.strip()
 
-    return reply == "YES"
+    print("[Search Decision Raw]")
+    print(result)
+
+    try:
+        decision = json.loads(result)
+
+    except json.JSONDecodeError:
+        print("Search decision failed, defaulting to no search")
+
+        decision = {
+            "search": False,
+            "query": ""
+        }
+
+    return decision
 
 
 def ask_ai(text, image_bytes=None, web_results=""):
+
+    now = datetime.now()
 
     user_content = []
 
@@ -72,6 +111,7 @@ Web Search Results:
         "text": prompt
     })
 
+
     if image_bytes:
         image_base64 = base64.b64encode(image_bytes).decode("utf-8")
 
@@ -82,18 +122,28 @@ Web Search Results:
             }
         })
 
+
+    # ADD THIS
+    messages = [
+        {
+            "role": "system",
+            "content": f"""
+{personality}
+
+Current Date: {now.strftime('%A, %B %d, %Y')}
+Current Time: {now.strftime('%I:%M %p')}
+"""
+        },
+        {
+            "role": "user",
+            "content": user_content
+        }
+    ]
+
+
     response = client.chat.completions.create(
         model="qwen/qwen3-vl-8b",
-        messages=[
-            {
-                "role": "system",
-                "content": personality
-            },
-            {
-                "role": "user",
-                "content": user_content
-            }
-        ]
+        messages=messages
     )
 
     return response.choices[0].message.content

@@ -158,9 +158,11 @@ Current User Message:
 def generate_reply(user_id, prompt, image_bytes):
     web_results = ""
 
-    if should_search(prompt):
-        print("Searching the web...")
-        web_results = search_web(prompt)
+    decision = should_search(prompt)
+
+    if decision["search"]:
+        print("Searching:", decision["query"])
+        web_results = search_web(decision["query"])
 
     return ask_ai(
         text=prompt,
