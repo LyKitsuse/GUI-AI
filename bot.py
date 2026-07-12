@@ -11,6 +11,7 @@ discord.opus.load_opus(
 )
 import time
 import asyncio
+from datetime import datetime
 
 # ==============================
 # Environment
@@ -48,6 +49,15 @@ from memory.short_term import (
     get_short_term
 )
 
+from memory.reminders import (
+    init_reminders,
+    add_reminder,
+    get_pending_reminders,
+    complete_reminder
+)
+
+from memory.reminder_extractor import extract_reminder
+
 # ==============================
 # TTS and STT
 # ==============================
@@ -65,6 +75,7 @@ load_dotenv()
 
 TOKEN = os.getenv("DISCORD_TOKEN")
 
+init_reminders()
 init_memory()
 init_short_term()
 
@@ -156,20 +167,21 @@ Current User Message:
 # ==============================
 
 def generate_reply(user_id, prompt, image_bytes):
-    web_results = ""
 
+    reminder = extract_reminder(prompt)
+
+    if reminder.get("reminder"):
+        add_reminder(user_id,reminder["message"],reminder["time"])
+        return f"Okay! I'll remind you at {reminder['time']} about {reminder['message']}."
+
+    web_results = ""
     decision = should_search(prompt)
 
     if decision["search"]:
         print("Searching:", decision["query"])
         web_results = search_web(decision["query"])
 
-    return ask_ai(
-        text=prompt,
-        image_bytes=image_bytes,
-        web_results=web_results
-    )
-
+    return ask_ai(text=prompt,image_bytes=image_bytes,web_results=web_results)
 
 # ==============================
 # Ready
@@ -177,7 +189,11 @@ def generate_reply(user_id, prompt, image_bytes):
 
 @client.event
 async def on_ready():
+
     await tree.sync()
+
+    client.loop.create_task(reminder_loop())
+
     print(f"Logged in as {client.user}")
 
 
@@ -216,7 +232,8 @@ async def on_message(message):
         )
 
         async with message.channel.typing():
-            reply = generate_reply(
+            reply = await asyncio.to_thread(
+                generate_reply,
                 user_id,
                 prompt,
                 image_bytes
@@ -254,7 +271,8 @@ async def on_message(message):
         )
 
         async with message.channel.typing():
-            reply = generate_reply(
+            reply = await asyncio.to_thread(
+                generate_reply,
                 user_id,
                 prompt,
                 image_bytes
@@ -308,6 +326,24 @@ async def monitor_voice(receiver):
                         "User said:",
                         text
                     )
+
+async def reminder_loop():
+    await client.wait_until_ready()
+    while not client.is_closed():
+        now = datetime.now().strftime("%H:%M")
+        reminders = get_pending_reminders()
+
+        for reminder in reminders:
+            id, user_id, message, remind_time = reminder
+
+            if remind_time == now:
+                user = await client.fetch_user(int(user_id))
+
+                await user.send(f"🔔 Reminder:\n{message}")
+
+                complete_reminder(id)
+
+        await asyncio.sleep(30)
 
 # ==============================
 # Slash Commands
