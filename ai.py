@@ -51,6 +51,33 @@ Do NOT search for:
 - Creative writing
 - General knowledge you already know
 
+Reminder intent only applies when the user explicitly asks for a future notification.
+
+Examples of reminders:
+- "Remind me tomorrow"
+- "Set a reminder for July 31"
+- "Don't let me forget to submit my project"
+
+NOT reminders:
+- "Look for..."
+- "Search for..."
+- "Find..."
+- "Can you get me..."
+- "Give me information about..."
+- Anything that doesn't remotely asks to be reminded
+
+Reminder management:
+
+If the user says:
+- "delete my reminder"
+- "remove my reminder"
+- "cancel my reminder"
+- "forget my reminder"
+
+find the matching reminder and remove it.
+
+Do not remove memories when the user is talking about reminders.
+
 User message:
 {user_message}
 """
