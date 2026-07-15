@@ -1,30 +1,71 @@
-import discord
 import discord.ext.voice_recv as voice_recv
-import collections
+import wave
+import time
+import os
+from voice.stream import add_audio
+
 
 class AudioReceiver(voice_recv.AudioSink):
+
     def __init__(self):
         super().__init__()
-        self.audio_buffer = collections.deque(maxlen=1000)
 
-    # By returning False, we tell the library NOT to use its internal Opus decoder
-    def wants_opus(self) -> bool:
-        return False
+        self.buffers = {}
+        self.last_activity = {}
 
-    # Receive the raw audio data packet (the library won't try to decode it first)
-    def write(self, user: discord.User, data):
-        # When wants_opus is False, 'data' usually contains the raw payload
-        # or an object we can inspect
+
+    def wants_opus(self):
+        return True
+
+
+    def write(self, user, data):
         if user is None:
             return
-        
-        # Log the type of data to see exactly what the library is giving us
-        # This will show us why it's failing
-        print(f"DEBUG: Data object type: {type(data)}")
-        
-        # We store the raw packet data
-        self.audio_buffer.append(data)
+
+        if not data.pcm:
+            return
+
+        print(
+            "Received Opus packet:",
+            len(data.opus)
+        )
+
+        add_audio(data.pcm)
+
+
+    def save_recording(self, user_id):
+
+        if user_id not in self.buffers:
+            return None
+
+        frames = self.buffers[user_id]
+
+        if not frames:
+            return None
+
+
+        os.makedirs("recordings", exist_ok=True)
+
+        filename = f"recordings/{user_id}.wav"
+
+
+        with wave.open(filename, "wb") as wav:
+
+            wav.setnchannels(2)
+            wav.setsampwidth(2)
+            wav.setframerate(48000)
+
+            wav.writeframes(
+                b"".join(frames)
+            )
+
+
+        print("Saved:", filename)
+
+        self.buffers[user_id] = []
+
+        return filename
+
 
     def cleanup(self):
-        self.audio_buffer.clear()
-        print("Audio receiver cleaned up.")
+        print("Audio receiver cleanup")

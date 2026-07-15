@@ -115,7 +115,6 @@ User message:
 
 
 def ask_ai(text, image_bytes=None, web_results=""):
-
     now = datetime.now()
 
     user_content = []
@@ -150,7 +149,6 @@ Web Search Results:
         })
 
 
-    # ADD THIS
     messages = [
         {
             "role": "system",
@@ -159,6 +157,58 @@ Web Search Results:
 
 Current Date: {now.strftime('%A, %B %d, %Y')}
 Current Time: {now.strftime('%I:%M %p')}
+
+You must analyze the user's request and return ONLY valid JSON.
+
+Do not use markdown.
+Do not add explanations outside the JSON.
+
+Format:
+
+{{
+    "reply": "your normal response to the user",
+
+    "reminder": {{
+        "create": false,
+        "time": "",
+        "message": ""
+    }},
+
+    "search": {{
+        "needed": false,
+        "query": ""
+    }}
+}}
+
+Rules:
+
+Reminder:
+- Set reminder.create to true only when the user explicitly asks to be reminded in the future.
+- Extract the reminder time and message.
+- Do not treat "search for", "look up", "find", or "give me information about" as reminders.
+
+Search:
+- Set search.needed to true when the user needs current or changing information.
+- Examples:
+  - latest news
+  - current events
+  - weather
+  - prices
+  - sports results
+  - information that may have changed recently
+
+- Set search.needed to false for:
+  - casual conversation
+  - general knowledge
+  - opinions
+  - creative writing
+
+IMPORTANT:
+The reply field must escape all newlines.
+Use \n instead of actual line breaks.
+The entire response must be valid JSON parseable by Python json.loads().
+
+Always keep the reply in GUI-sama's personality.
 """
         },
         {
@@ -173,4 +223,15 @@ Current Time: {now.strftime('%I:%M %p')}
         messages=messages
     )
 
-    return response.choices[0].message.content
+    result = response.choices[0].message.content.strip()
+
+    # Remove markdown fences if Qwen adds them
+    if result.startswith("```"):
+        result = result.replace("```json", "")
+        result = result.replace("```", "")
+        result = result.strip()
+
+    print("[AI RAW]")
+    print(result)
+
+    return result

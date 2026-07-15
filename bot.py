@@ -5,17 +5,19 @@
 import discord
 import os
 from discord import app_commands
+import time
+import json
 
-discord.opus.load_opus(r"C:\opus\opus.dll")
+discord.opus.load_opus(r"C:\opus\libopus.dll")
+print("Opus loaded:", discord.opus.is_loaded())
+print("Opus lib:", discord.opus._lib)
 import time
 import asyncio
 from datetime import datetime
 
 # Environment
 from dotenv import load_dotenv
-
-# AI Imports
-from ai import ask_ai, should_search
+from ai import ask_ai
 
 # Web Search
 from tools.search import search_web
@@ -25,31 +27,57 @@ from memory.memory import (init_memory,add_memory,get_memories)
 from memory.extractor import extract_memory
 from memory.short_term import (init_short_term,add_short_term,get_short_term)
 from memory.reminders import (init_reminders,add_reminder,get_pending_reminders,complete_reminder)
-from memory.reminder_extractor import extract_reminder
 
 # TTS and STT
-
 import discord.ext.voice_recv as voice_recv
 from voice.player import speak
 from voice.receiver import AudioReceiver
 from voice.stt import transcribe_audio
+from voice.live_stt import stt_loop
+from voice.decoder import OpusDecoder
 
 # Initialization
 load_dotenv()
 TOKEN = os.getenv("DISCORD_TOKEN")
+
 init_reminders()
 init_memory()
 init_short_term()
 
-print("Opus loaded:",discord.opus.is_loaded())
+# File Management
+from study.manager import StudyManager
+
+study_manager = StudyManager()
 
 # Discord Client
 intents = discord.Intents.default()
 intents.message_content = True
 intents.voice_states = True
+
 client = discord.Client(intents=intents)
 tree = app_commands.CommandTree(client)
 
+decoder = OpusDecoder()
+
+class STTSink(voice_recv.AudioSink):
+    def wants_opus(self):
+        return True
+
+    def write(self, user, data):
+
+        if len(data.opus) <= 3:
+            return
+
+        try:
+            pcm = decoder.decode(data.opus)
+
+            print(f"{user}: PCM {len(pcm)} bytes")
+
+        except Exception as e:
+            print("Decode error:", e)
+
+    def cleanup(self):
+        print("Sink cleanup")
 # ==============================
 # Memory Functions
 # ==============================
@@ -101,6 +129,10 @@ def create_prompt(user_id, message):
     short_term = get_short_term(user_id)
 
     conversation = ""
+    study_context = ""
+
+    if study_manager.has_session(user_id):
+        study_context = study_manager.get_context(user_id)
 
     if short_term:
         conversation = "\nRecent Conversation:\n"
@@ -110,9 +142,8 @@ def create_prompt(user_id, message):
 
     return f"""
 {long_term}
-
 {conversation}
-
+{study_context}
 Current User Message:
 {message}
 """
@@ -123,22 +154,92 @@ Current User Message:
 # ==============================
 
 def generate_reply(user_id, prompt, image_bytes):
+    start = time.perf_counter()
+    raw_reply = ask_ai(
+        text=prompt,
+        image_bytes=image_bytes,
+        web_results=""
+    )
 
-    reminder = extract_reminder(prompt)
+    print(f"[TIMER] ask_ai: {time.perf_counter() - start:.2f}s")
 
-    if reminder.get("reminder"):
-        add_reminder(user_id,reminder["message"],reminder["time"])
-        return f"Okay! I'll remind you at {reminder['time']} about {reminder['message']}."
+    try:
+        result = json.loads(raw_reply)
 
-    web_results = ""
-    decision = should_search(prompt)
+    except json.JSONDecodeError:
+        print("Attempting JSON cleanup...")
 
-    if decision["search"]:
-        print("Searching:", decision["query"])
-        web_results = search_web(decision["query"])
+        cleaned = raw_reply.strip()
 
-    return ask_ai(text=prompt,image_bytes=image_bytes,web_results=web_results)
+        cleaned = cleaned.replace("```json", "")
+        cleaned = cleaned.replace("```", "")
 
+        # Replace actual newlines inside quoted strings only
+        fixed = ""
+        inside_string = False
+        escaped = False
+
+        for char in cleaned:
+
+            if char == '"' and not escaped:
+                inside_string = not inside_string
+
+            if char == "\n" and inside_string:
+                fixed += "\\n"
+            else:
+                fixed += char
+
+            escaped = (char == "\\" and not escaped)
+
+        try:
+            result = json.loads(fixed)
+
+        except json.JSONDecodeError:
+            print("AI JSON parsing failed")
+            print(fixed)
+            return raw_reply
+
+
+    # Handle reminder
+    reminder = result.get("reminder", {})
+
+    if reminder.get("create"):
+        add_reminder(
+            user_id,
+            reminder.get("message", ""),
+            reminder.get("time", "")
+        )
+
+
+    # Handle search
+    search = result.get("search", {})
+
+    if search.get("needed"):
+        query = search.get("query", "")
+        print("Searching:", query)
+        web_results = search_web(query)
+        second_reply = ask_ai(
+            text=f"""
+Answer the user's question using these search results:
+
+{web_results}
+
+User question:
+{prompt}
+""",
+            image_bytes=image_bytes,
+            web_results=""
+        )
+
+        try:
+            second_result = json.loads(second_reply)
+            return second_result.get("reply", second_reply)
+
+        except json.JSONDecodeError:
+            return second_reply
+
+
+    return result.get("reply", raw_reply)
 # ==============================
 # Ready
 # ==============================
@@ -150,6 +251,8 @@ async def on_ready():
     client.loop.create_task(reminder_loop())
 
     print(f"Logged in as {client.user}")
+
+    client.loop.create_task(stt_loop())
 
 
 # ==============================
@@ -171,7 +274,12 @@ async def on_message(message):
 
         if (attachment.content_type and attachment.content_type.startswith("image/")):
             image_bytes = await attachment.read()
+    
+    if message.attachments:
+        handled = await study_manager.process_upload(message)
 
+        if handled:
+            return
     # ==========================
     # DM
     # ==========================
@@ -228,22 +336,23 @@ async def on_message(message):
         return
 
 async def monitor_voice(receiver):
-
     while True:
-        await asyncio.sleep(10)
+        await asyncio.sleep(0.5)
 
-        for user_id in list(receiver.audio_data.keys()):
-            chunks = len(receiver.audio_data[user_id])
+        now = time.time()
 
-            print("Current chunks:",chunks)
+        for user_id in list(receiver.last_activity.keys()):
 
-            if chunks > 0:
-                filename = receiver.save_user_audio(user_id)
+            last = receiver.last_activity[user_id]
+
+            if now - last > 1.0:
+
+                filename = receiver.save_recording(user_id)
 
                 if filename:
-                    print("Audio saved:",filename)
-                    text = transcribe_audio(filename)
-                    print("User said:",text)
+                    print("Saved:", filename)
+
+                receiver.last_activity[user_id] = 0
 
 async def reminder_loop():
     await client.wait_until_ready()
@@ -279,19 +388,39 @@ async def ping(interaction: discord.Interaction):
 )
 async def summon(interaction):
     await interaction.response.defer()
+
     if not interaction.user.voice:
         await interaction.followup.send("Join a voice channel first")
         return
 
     channel = interaction.user.voice.channel
 
-    vc = await channel.connect(cls=voice_recv.VoiceRecvClient)
+    vc = await channel.connect(
+        cls=voice_recv.VoiceRecvClient
+    )
 
-    receiver = AudioReceiver()
+    print("Voice connected:", vc.is_connected())
+    print("Voice recv:", isinstance(vc, voice_recv.VoiceRecvClient))
 
-    vc.listen(receiver)
-
+    sink = STTSink()
+    vc.listen(sink)
     await interaction.followup.send("Listening")
+
+@tree.command(
+    name="savevoice",
+    description="Save voice recording"
+)
+async def savevoice(interaction):
+
+    await interaction.response.send_message(
+        "Saving..."
+    )
+
+    filename = receiver.save_recording(
+        interaction.user.id
+    )
+
+    print(filename)
 
 # ==============================
 # Start

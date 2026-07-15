@@ -1,8 +1,7 @@
-import discord
+import ctypes
 
-discord.opus.load_opus(
-    r"C:\opus\libopus-0.x64.dll"
-)
+opus = ctypes.CDLL(r"C:\opus\opus.dll")
 
-print("Opus loaded:", discord.opus.is_loaded())
-print("Opus version:", discord.opus.Encoder.get_opus_version())
+opus.opus_get_version_string.restype = ctypes.c_char_p
+
+print(opus.opus_get_version_string())
