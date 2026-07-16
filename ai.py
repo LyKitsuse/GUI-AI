@@ -186,6 +186,7 @@ Reminder:
 - Set reminder.create to true only when the user explicitly asks to be reminded in the future.
 - Extract the reminder time and message.
 - Do not treat "search for", "look up", "find", or "give me information about" as reminders.
+- Anything related to nsfw, porn, etc., if you suspect anything related to those, reply with "Filtered" and not with anything else.
 
 Search:
 - Set search.needed to true when the user needs current or changing information.
