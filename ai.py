@@ -2,6 +2,77 @@ from openai import OpenAI
 import base64
 import json
 from datetime import datetime
+import re
+
+try:
+    from json_repair import repair_json
+    HAS_JSON_REPAIR = True
+except ImportError:
+    HAS_JSON_REPAIR = False
+
+
+def _normalize(result, fallback):
+    if not isinstance(result, dict):
+        return fallback
+    return {
+        "reply": result.get("reply", fallback["reply"]),
+        "reminder": result.get("reminder", fallback["reminder"]),
+        "search": result.get("search", fallback["search"])
+    }
+
+
+def parse_ai_response(raw_reply: str) -> dict:
+    """
+    Robustly parse the model's JSON output.
+    Never returns raw/malformed text to the caller.
+    """
+
+    fallback = {
+        "reply": "ugh, my brain just glitched. say that again?",
+        "reminder": {"create": False, "time": "", "message": ""},
+        "search": {"needed": False, "query": ""}
+    }
+
+    if not raw_reply:
+        return fallback
+
+    text = raw_reply.strip()
+
+    if text.startswith("```"):
+        text = text.replace("```json", "").replace("```", "").strip()
+
+    # Trim to the outer {...} block, dropping any prose
+    # the model added before or after the JSON
+    start = text.find("{")
+    end = text.rfind("}")
+
+    if start == -1 or end == -1 or end <= start:
+        fallback["reply"] = text
+        return fallback
+
+    candidate = text[start:end + 1]
+
+    # Attempt 1: strict parse
+    try:
+        return _normalize(json.loads(candidate), fallback)
+    except json.JSONDecodeError:
+        pass
+
+    # Attempt 2: repair library (fixes unescaped quotes, trailing commas, etc.)
+    if HAS_JSON_REPAIR:
+        try:
+            return _normalize(json.loads(repair_json(candidate)), fallback)
+        except Exception:
+            pass
+
+    # Attempt 3: last resort, pull just the reply text out with regex
+    match = re.search(r'"reply"\s*:\s*"(.*?)"\s*,\s*"reminder"', candidate, re.DOTALL)
+    if match:
+        fallback["reply"] = match.group(1).replace('\\"', '"').replace("\\n", "\n")
+        return fallback
+
+    print("JSON parsing totally failed, raw text:", raw_reply)
+    return fallback
 
 client = OpenAI(
     base_url="http://localhost:1234/v1",
@@ -51,20 +122,17 @@ Do NOT search for:
 - Creative writing
 - General knowledge you already know
 
-Reminder intent only applies when the user explicitly asks for a future notification.
+Reminder:
+- Set reminder.create to true only when the user explicitly asks to be reminded in the future.
+- The "time" field MUST be in this exact format: YYYY-MM-DD HH:MM (24-hour clock). No other format is allowed.
+- Use the Current Date and Current Time above to resolve relative expressions like "tomorrow", "in 2 hours", "next Friday".
+- If the user gives a time with no date, assume today — or tomorrow if that time has already passed today.
+- Do not treat "search for", "look up", "find", or "give me information about" as reminders.
 
-Examples of reminders:
-- "Remind me tomorrow"
-- "Set a reminder for July 31"
-- "Don't let me forget to submit my project"
-
-NOT reminders:
-- "Look for..."
-- "Search for..."
-- "Find..."
-- "Can you get me..."
-- "Give me information about..."
-- Anything that doesn't remotely asks to be reminded
+CRITICAL OUTPUT RULES:
+- Output ONLY the JSON object. Nothing before it, nothing after it.
+- Do not restate or repeat your reply as plain text outside the JSON.
+- Your response must start with {{ and end with }}.
 
 Reminder management:
 

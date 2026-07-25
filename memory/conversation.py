@@ -1,6 +1,5 @@
 from collections import defaultdict, deque
 
-
 conversation_memory = defaultdict(
     lambda: deque(maxlen=10)
 )

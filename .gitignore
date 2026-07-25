@@ -5,3 +5,5 @@ reminders.db
 memory.db
 /recordings
 __pycache__
+memory/__pycache__
+config.py

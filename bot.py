@@ -7,6 +7,7 @@ import os
 from discord import app_commands
 import time
 import json
+import random
 
 discord.opus.load_opus(r"C:\opus\libopus.dll")
 print("Opus loaded:", discord.opus.is_loaded())
@@ -18,6 +19,8 @@ from datetime import datetime
 # Environment
 from dotenv import load_dotenv
 from ai import ask_ai
+from ai import ask_ai, parse_ai_response
+from config import OWNER_ID, TEST_GUILD_ID
 
 # Web Search
 from tools.search import search_web
@@ -25,8 +28,9 @@ from tools.search import search_web
 # Memory
 from memory.memory import (init_memory,add_memory,get_memories)
 from memory.extractor import extract_memory
-from memory.short_term import (init_short_term,add_short_term,get_short_term)
-from memory.reminders import (init_reminders,add_reminder,get_pending_reminders,complete_reminder)
+from memory.short_term import (init_short_term, add_short_term, get_short_term, get_last_message_time)
+from memory.reminders import (init_reminders, add_reminder, get_pending_reminders, complete_reminder, normalize_reminder_time)
+from memory.dm_manager import DMManager
 
 # TTS and STT
 import discord.ext.voice_recv as voice_recv
@@ -43,6 +47,8 @@ TOKEN = os.getenv("DISCORD_TOKEN")
 init_reminders()
 init_memory()
 init_short_term()
+
+dm_manager = DMManager()
 
 # File Management
 from study.manager import StudyManager
@@ -155,100 +161,50 @@ Current User Message:
 
 def generate_reply(user_id, prompt, image_bytes):
     start = time.perf_counter()
-    raw_reply = ask_ai(
-        text=prompt,
-        image_bytes=image_bytes,
-        web_results=""
-    )
-
+    raw_reply = ask_ai(text=prompt, image_bytes=image_bytes, web_results="")
     print(f"[TIMER] ask_ai: {time.perf_counter() - start:.2f}s")
 
-    try:
-        result = json.loads(raw_reply)
+    result = parse_ai_response(raw_reply)
 
-    except json.JSONDecodeError:
-        print("Attempting JSON cleanup...")
-
-        cleaned = raw_reply.strip()
-
-        cleaned = cleaned.replace("```json", "")
-        cleaned = cleaned.replace("```", "")
-
-        # Replace actual newlines inside quoted strings only
-        fixed = ""
-        inside_string = False
-        escaped = False
-
-        for char in cleaned:
-
-            if char == '"' and not escaped:
-                inside_string = not inside_string
-
-            if char == "\n" and inside_string:
-                fixed += "\\n"
-            else:
-                fixed += char
-
-            escaped = (char == "\\" and not escaped)
-
-        try:
-            result = json.loads(fixed)
-
-        except json.JSONDecodeError:
-            print("AI JSON parsing failed")
-            print(fixed)
-            return raw_reply
-
-
-    # Handle reminder
     reminder = result.get("reminder", {})
 
-    if reminder.get("create"):
-        add_reminder(
-            user_id,
-            reminder.get("message", ""),
-            reminder.get("time", "")
-        )
+    if reminder.get("create") and reminder.get("message"):
+        normalized_time = normalize_reminder_time(reminder.get("time", ""))
 
+        if normalized_time:
+            add_reminder(user_id, reminder.get("message", ""), normalized_time)
+        else:
+            print(f"Could not parse reminder time: {reminder.get('time')!r} — reminder not saved")
 
-    # Handle search
     search = result.get("search", {})
 
     if search.get("needed"):
         query = search.get("query", "")
         print("Searching:", query)
         web_results = search_web(query)
-        second_reply = ask_ai(
-            text=f"""
-Answer the user's question using these search results:
 
-{web_results}
-
-User question:
-{prompt}
-""",
+        second_raw = ask_ai(
+            text=prompt,
             image_bytes=image_bytes,
-            web_results=""
+            web_results=web_results
         )
 
-        try:
-            second_result = json.loads(second_reply)
-            return second_result.get("reply", second_reply)
+        return parse_ai_response(second_raw)["reply"]
 
-        except json.JSONDecodeError:
-            return second_reply
-
-
-    return result.get("reply", raw_reply)
+    return result["reply"]
 # ==============================
 # Ready
 # ==============================
 
 @client.event
 async def on_ready():
-    await tree.sync()
+    guild = discord.Object(id=TEST_GUILD_ID)
+
+    tree.copy_global_to(guild=guild)
+    await tree.sync(guild=guild)
 
     client.loop.create_task(reminder_loop())
+    client.loop.create_task(random_dm_loop())
 
     print(f"Logged in as {client.user}")
 
@@ -356,19 +312,97 @@ async def monitor_voice(receiver):
 
 async def reminder_loop():
     await client.wait_until_ready()
+
     while not client.is_closed():
-        now = datetime.now().strftime("%H:%M")
-        reminders = get_pending_reminders()
+        try:
+            now = datetime.now()
+            reminders = get_pending_reminders()
 
-        for reminder in reminders:
-            id, user_id, message, remind_time = reminder
+            for reminder in reminders:
+                id, user_id, message, remind_time = reminder
 
-            if remind_time == now:
-                user = await client.fetch_user(int(user_id))
-                await user.send(f"🔔 Reminder:\n{message}")
-                complete_reminder(id)
+                try:
+                    target_time = datetime.strptime(remind_time, "%Y-%m-%d %H:%M")
+                except (ValueError, TypeError):
+                    print(f"[Reminder {id}] Unparseable time '{remind_time}', skipping")
+                    complete_reminder(id)
+                    continue
+
+                if target_time <= now:
+                    try:
+                        user = await client.fetch_user(int(user_id))
+                        await user.send(f"🔔 Reminder:\n{message}")
+                    except Exception as e:
+                        print(f"[Reminder {id}] Failed to deliver to {user_id}: {e}")
+                    finally:
+                        complete_reminder(id)
+
+        except Exception as e:
+            print("Reminder loop error:", e)
 
         await asyncio.sleep(30)
+
+# ==============================
+# Random DM
+# ==============================
+MIN_HOURS_BETWEEN_DMS = 5
+CHECK_INTERVAL_SECONDS = 600   # check every 30 minutes
+DM_CHANCE_PER_CHECK = 1      # 15% chance to fire per eligible check
+RECENT_CONVO_BUFFER_MINUTES = 20
+
+async def random_dm_loop():
+    await client.wait_until_ready()
+
+    while not client.is_closed():
+        await asyncio.sleep(CHECK_INTERVAL_SECONDS)
+
+        for user_id in dm_manager.get_enabled_users():
+
+            last_message_time = get_last_message_time(user_id)
+
+            if last_message_time:
+                minutes_since_chat = (
+                    datetime.now() - datetime.fromisoformat(last_message_time)
+                ).total_seconds() / 60
+
+                if minutes_since_chat < RECENT_CONVO_BUFFER_MINUTES:
+                    continue   # they were just talking to GUI, don't interrupt
+            last_dm = dm_manager.get_last_dm(user_id)
+
+            if last_dm:
+                elapsed_hours = (
+                    datetime.now() - datetime.fromisoformat(last_dm)
+                ).total_seconds() / 3600
+
+                if elapsed_hours < MIN_HOURS_BETWEEN_DMS:
+                    continue
+
+            if random.random() > DM_CHANCE_PER_CHECK:
+                continue
+
+            try:
+                user = await client.fetch_user(int(user_id))
+
+                prompt = """
+Randomly start a short, casual conversation, like you just thought of
+the user out of nowhere. Keep it brief and natural, like a friend
+randomly texting. Don't explain or mention that this is a scheduled
+check-in.
+"""
+
+                raw_reply = await asyncio.to_thread(ask_ai, prompt)
+
+                try:
+                    result = json.loads(raw_reply)
+                    reply = result.get("reply", raw_reply)
+                except json.JSONDecodeError:
+                    reply = raw_reply
+
+                await user.send(reply)
+                dm_manager.update_last_dm(user_id)
+
+            except Exception as e:
+                print("Random DM failed:", e)
 
 # ==============================
 # Slash Commands
@@ -407,20 +441,29 @@ async def summon(interaction):
     await interaction.followup.send("Listening")
 
 @tree.command(
-    name="savevoice",
-    description="Save voice recording"
+    name="dm_optin",
+    description="Let GUI randomly DM you sometimes"
 )
-async def savevoice(interaction):
+async def dm_optin(interaction: discord.Interaction):
+    dm_manager.allow(interaction.user.id, str(interaction.user))
 
     await interaction.response.send_message(
-        "Saving..."
+        "kk I'll hit you up sometimes then, don't be weird about it",
+        ephemeral=True
     )
 
-    filename = receiver.save_recording(
-        interaction.user.id
-    )
 
-    print(filename)
+@tree.command(
+    name="dm_optout",
+    description="Stop GUI from randomly DMing you"
+)
+async def dm_optout(interaction: discord.Interaction):
+    dm_manager.disable(interaction.user.id)
+
+    await interaction.response.send_message(
+        "aight, I'll leave you alone",
+        ephemeral=True
+    )
 
 # ==============================
 # Start
