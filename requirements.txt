@@ -1,0 +1,8 @@
+discord.py
+python-dotenv
+openai
+ddgs
+PyMuPDF
+python-docx
+python-pptx
+discord-ext-voice-recv

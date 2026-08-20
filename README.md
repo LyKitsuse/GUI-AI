@@ -20,346 +20,104 @@ The goal of GUI AI is to create a customizable AI assistant with a modular archi
 
 ---
 
-## Memory System
-
-GUI AI uses a dual-memory architecture consisting of short-term and long-term memory.
-
-## Short-Term Memory
-
-Short-term memory stores recent conversations to maintain context.
-
-Example:
+## Project Structure
 
 ```
-User:
-I am building a Discord AI.
-
-Assistant:
-That sounds interesting!
-
-User:
-How can I add memory?
-```
-
-GUI AI can understand that the user is referring to the previous conversation.
-
-Short-term memory is used for:
-
-- Maintaining conversation flow
-- Understanding follow-up questions
-- Remembering recent topics
-
----
-
-## Long-Term Memory
-
-Long-term memory stores important information about users.
-
-Examples:
-
-- User preferences
-- User interests
-- Important facts shared by the user
-- Personal information the user wants remembered
-
-The AI automatically extracts important information from conversations and saves them.
-
-Example:
-
-```
-User:
-I am a Computer Science student.
-
-Saved Memory:
-User is a Computer Science student.
-```
-
----
-
-# Project Structure
-
-```
-GUI-AI/
-|
-├── bot.py
-|   └── Main Discord bot application
-|
-├── ai.py
-|   └── Handles AI communication with LM Studio
-|
+gui-ai/
+├── bot.py                 Discord entry point (thin — wires events to pipeline)
+├── config.py               All models, endpoints, paths, tuning knobs
+├── personality.txt
+├── requirements.txt
+├── .env.example
+│
+├── core/
+│   ├── llm_client.py        Shared OpenAI-compatible client (LM Studio)
+│   ├── chat.py                Llama chat + tool-calling loop (search/reminders/memory)
+│   ├── vision.py              Qwen image understanding
+│   └── context.py             Assembles memory + history + study doc into prompt context
+│
 ├── memory/
-|   |
-|   ├── memory.py
-|   |   └── Long-term memory system
-|   |
-|   ├── short_term.py
-|   |   └── Recent conversation memory
-|   |
-|   └── extractor.py
-|       └── Extracts important memories
-|
+│   ├── db.py                  Shared sqlite connection + schema
+│   ├── short_term.py          Rolling recent-conversation window
+│   ├── long_term.py           Durable per-user facts
+│   ├── relevance.py           Keyword-overlap filter (memory ≠ every prompt)
+│   ├── extractor.py           Dedicated LLM call for extracting long-term facts
+│   ├── pipeline.py            Paces extraction (every N turns, background task)
+│   ├── reminders.py
+│   └── dm_manager.py           Optional DM allowlist (present, not wired by default)
+│
 ├── tools/
-|   |
-|   └── search.py
-|       └── Web search functionality
-|
-├── .env
-|   └── Environment variables
-|
-└── README.md
+│   └── search.py               web_search tool (DuckDuckGo via ddgs)
+│
+├── study/
+│   ├── manager.py, loader.py, session.py    Document upload + reading (PDF/DOCX/PPTX/TXT/MD)
+│
+├── voice/                      Stub — see voice/README.md (last priority)
+│
+└── data/                        gui_ai.db lives here (gitignored)
 ```
 
 ---
 
-# Technologies Used
+## Setup
 
-## Programming Language
-
-- Python
-
-## AI
-
-- LM Studio
-- Local LLM Models
-- Prompt Engineering
-- Memory Extraction
-
-## Frameworks and Libraries
-
-- discord.py
-- SQLite
-- python-dotenv
-
----
-
-# Installation
-
-## Requirements
-
-Before running GUI AI, install:
-
-- Python 3.10 or higher
-- Discord Account
-- Discord Bot Application
-- LM Studio
-
----
-
-# Setup
-
-## 1. Clone the Repository
-
-```bash
-git clone <repository-url>
-
-cd GUI-AI
-```
-
----
-
-## 2. Install Dependencies
-
-Install the required Python packages:
+### 1. Install dependencies
 
 ```bash
 pip install -r requirements.txt
 ```
 
----
+### 2. Configure environment variables
 
-## 3. Configure Environment Variables
-
-Create a file named:
-
-```
-.env
+```bash
+cp .env.example .env
 ```
 
-Add your Discord bot token:
+Fill in `DISCORD_TOKEN` and, once you know your LM Studio model IDs,
+`CHAT_MODEL` / `VISION_MODEL`.
 
-```env
-DISCORD_TOKEN=your_discord_bot_token
-```
+### 3. Set up LM Studio
 
----
+1. Load a **Llama** instruct model (3.1+) for chat, and a **Qwen**
+   vision model for image understanding.
+2. Start the Local Server (`http://localhost:1234/v1` by default).
+3. Note the exact model IDs shown in LM Studio and put them in `.env` as
+   `CHAT_MODEL` and `VISION_MODEL`.
 
-# Setting Up LM Studio
+> **Tool calling note:** `core/chat.py` uses native OpenAI-style function
+> calling for search/reminders/memory. Most current Llama-3.1+ instruct
+> builds support this in LM Studio. If your loaded model doesn't, chat
+> still works — it just won't reach for those tools until you switch
+> models.
 
-1. Download and install LM Studio.
-
-2. Download a compatible LLM model.
-
-3. Open LM Studio.
-
-4. Go to the Local Server tab.
-
-5. Start the server.
-
-The default API endpoint should be:
-
-```
-http://localhost:1234/v1
-```
-
-GUI AI uses this local server to communicate with the AI model.
-
----
-
-# Creating a Discord Bot
-
-## 1. Open Discord Developer Portal
-
-Create a new application and add a bot.
-
-## 2. Enable Intents
-
-Enable:
-
-```
-Message Content Intent
-```
-
-## 3. Invite the Bot
-
-Generate an OAuth2 URL with:
-
-```
-bot
-applications.commands
-```
-
-permissions.
-
-Invite the bot to your Discord server.
-
----
-
-# Running GUI AI
-
-Start LM Studio first.
-
-Then run:
+### 4. Run
 
 ```bash
 python bot.py
 ```
 
-If successful, the console will show:
+---
 
-```
-Logged in as GUI AI
-```
+## Usage
 
-The bot is now ready.
+**DM the bot** — it replies to any direct message.
+
+**Mention it in a server** — `@GUI AI explain python classes`.
+
+**Slash commands:**
+- `/ping` — health check
+- `/summon` — join your voice channel (voice is WIP, see `voice/README.md`)
+
+**Reminders, search, and memory** now all happen automatically through
+tool calls — just talk normally:
+- "remind me to submit my project at 18:00"
+- "what's a reminder do I have pending?"
+- "cancel that reminder"
+- "remember that I'm a CS student" (or it'll pick this up passively too)
+- "what's the weather like right now" → triggers `web_search`
 
 ---
 
-# Usage
+## License
 
-## Chatting With GUI AI
-
-### Direct Message
-
-Open a DM with the bot and send:
-
-```
-Hello GUI AI
-```
-
-The bot will respond normally.
-
----
-
-### Server Usage
-
-Mention the bot:
-
-```
-@GUI AI Explain Python classes
-```
-
-GUI AI will respond.
-
----
-
-# Commands
-
-## /ping
-
-Checks if the bot is online.
-
-Example:
-
-```
-/ping
-```
-
-Response:
-
-```
-Pong!
-```
-
----
-
-## /summon
-
-Connects GUI AI to your voice channel.
-
-Usage:
-
-1. Join a voice channel.
-2. Run:
-
-```
-/summon
-```
-
----
-
-## /search (Currently Not Working)
-
-Searches the web and provides AI-generated answers.
-
-Example:
-
-```
-/search latest AI news
-```
-
----
-
-# Memory Usage
-
-GUI AI automatically manages memory.
-
-## Short-Term Memory
-
-Stores:
-
-- Recent messages
-- Current conversation topics
-- Previous instructions
-
-Used to maintain context.
-
----
-
-## Long-Term Memory
-
-Stores:
-
-- Important user information
-- Preferences
-- Facts about the user
-
-Used to personalize future conversations.
-
-
-The assistant can answer because the information was stored in memory.
-
----
-
-# License
-
-This project is currently developed for personal learning, experimentation, and AI research purposes.
+Personal learning / experimentation project.

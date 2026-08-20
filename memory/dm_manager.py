@@ -1,12 +1,27 @@
+"""Per-user opt-in list for GUI's random, unprompted DMs.
+
+This existed in the original project as a plain allowlist that was never
+wired into anything. It's now the backing store for the /dmme slash
+command and the random_dm_loop background task in bot.py: `allow()` opts
+a user in, `get_enabled_users()` is what the loop picks a random
+recipient from, and `mark_dmed()` records when they were last messaged
+(handy later if you want to avoid double-dipping the same person twice in
+a row).
+
+Nothing here gates *inbound* DMs -- GUI still replies to any DM she
+receives, same as before. This list only controls whether she's allowed
+to start one.
+"""
 import json
-from pathlib import Path
 from datetime import datetime
+
+import config
+
 
 class DMManager:
     def __init__(self):
-        self.file = Path("memory/dm_users.json")
+        self.file = config.DATA_DIR / "dm_users.json"
         self.users = {}
-
         self.load()
 
     def load(self):
@@ -25,9 +40,8 @@ class DMManager:
         self.users[str(user_id)] = {
             "username": username,
             "enabled": True,
-            "last_dm": None
+            "last_dm": None,
         }
-
         self.save()
 
     def disable(self, user_id):
@@ -40,27 +54,13 @@ class DMManager:
         self.save()
 
     def is_allowed(self, user_id):
-        return (
-            str(user_id) in self.users
-            and self.users[str(user_id)]["enabled"]
-        )
+        return str(user_id) in self.users and self.users[str(user_id)]["enabled"]
 
-    def update_last_dm(self, user_id):
-            if str(user_id) in self.users:
-                self.users[str(user_id)]["last_dm"] = datetime.now().isoformat()
-                self.save()
-    
-    def get_last_dm(self, user_id):
-        user = self.users.get(str(user_id))
-    
-        if not user:
-            return None
-    
-        return user.get("last_dm")
-    
     def get_enabled_users(self):
-        return [
-            user_id
-            for user_id, data in self.users.items()
-            if data.get("enabled")
-        ]
+        """user_ids currently opted in to random DMs."""
+        return [uid for uid, data in self.users.items() if data.get("enabled")]
+
+    def mark_dmed(self, user_id):
+        if str(user_id) in self.users:
+            self.users[str(user_id)]["last_dm"] = datetime.now().isoformat()
+            self.save()

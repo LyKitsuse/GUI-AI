@@ -1,71 +1,59 @@
+"""Long-term memory extraction.
+
+Important fix vs. the original: the old extractor.py called ask_ai(),
+which wraps every request in GUI-sama's persona and forces a completely
+different JSON contract (reply/reminder/search). Asking that same
+pipeline to also return a plain memory-list JSON array meant the model
+was juggling two contradictory instructions in one call, which is
+exactly the kind of thing that makes JSON parsing fail. This module talks
+to the LLM directly with one small, focused prompt instead.
+
+Pacing (how often this runs) lives in memory/pipeline.py, not here.
+"""
 import json
-from ai import client
+
+import config
+from core.llm_client import client
 
 
-def extract_memory(conversation):
+EXTRACTION_PROMPT = """You extract durable long-term facts from a short conversation snippet.
 
-    prompt = f"""
-Extract important long-term memories from this conversation.
+Only extract:
+- Stated preferences
+- Personal facts (job, school, location, etc.)
+- Important ongoing events or projects
 
-Only remember:
-- Preferences
-- Personal facts
-- Important events
+Do not extract:
+- Greetings, small talk, questions
+- Anything temporary or already obvious from context
 
-Do not remember:
-- Greetings
-- Questions
-- Temporary things
+Return ONLY a JSON array, no markdown, no commentary. Example:
+[{{"type": "profile", "memory": "User is studying Computer Science", "importance": 7}}]
 
-Return ONLY a JSON array. No markdown. No explanation.
-
-If there is nothing worth remembering, return an empty array: []
-
-Format:
-[
-  {{
-    "type": "profile",
-    "memory": "User likes Minecraft",
-    "importance": 8
-  }}
-]
+If nothing is worth remembering, return [].
 
 Conversation:
 {conversation}
 """
 
+
+def extract_memories(conversation_text: str):
+    prompt = EXTRACTION_PROMPT.format(conversation=conversation_text)
+
     response = client.chat.completions.create(
-        model="qwen/qwen3-vl-8b",
-        messages=[
-            {"role": "user", "content": prompt}
-        ],
-        temperature=0
+        model=config.CHAT_MODEL,
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0,
     )
 
-    result = response.choices[0].message.content.strip()
+    raw = (response.choices[0].message.content or "").strip()
 
-    if result.startswith("```"):
-        result = result.replace("```json", "").replace("```", "").strip()
+    if raw.startswith("```"):
+        raw = raw.replace("```json", "").replace("```", "").strip()
 
     try:
-        data = json.loads(result)
+        memories = json.loads(raw)
+        return memories if isinstance(memories, list) else []
     except json.JSONDecodeError:
-        print("Memory extraction failed to parse:", result)
+        print("[memory.extractor] failed to parse extraction output:", raw)
         return []
-
-    if not isinstance(data, list):
-        print("Memory extraction returned non-list, ignoring:", data)
-        return []
-
-    # Defensive cleanup so a malformed entry can't crash bot.py
-    cleaned = []
-    for item in data:
-        if not isinstance(item, dict) or "memory" not in item:
-            continue
-        cleaned.append({
-            "type": item.get("type", "general"),
-            "memory": item["memory"],
-            "importance": item.get("importance", 5)
-        })
-
-    return cleaned

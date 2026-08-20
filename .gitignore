@@ -1,9 +1,6 @@
-personality.txt
 .env
-memories.db
-reminders.db
-memory.db
-/recordings
-__pycache__
-memory/__pycache__
-config.py
+personality.txt
+data/
+temp/
+__pycache__/
+*.pyc
