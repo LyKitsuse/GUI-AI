@@ -1,11 +1,10 @@
 """Text conversation handling using the local Llama chat model.
 
 This owns GUI-sama's personality and the tool-calling loop that lets the
-model search the web and store memories on its own --
-by calling real OpenAI-style tools, instead of the old approach of asking
-the model to hand-write a single blob of JSON with "reply" / "reminder" /
-"search" fields (which needed a fragile string-repair pass in bot.py to
-even parse reliably).
+model search the web and store memories on its own -- by calling real
+OpenAI-style tools, instead of the old approach of asking the model to
+hand-write a single blob of JSON (which needed a fragile string-repair
+pass in bot.py to even parse reliably).
 
 Requires a chat model that supports OpenAI-style tool/function calling in
 LM Studio (most current Llama-3.1+ instruct builds do). If your loaded
@@ -31,9 +30,13 @@ TOOLS = [
         "function": {
             "name": "web_search",
             "description": (
-                "Search the web for current or unknown information: news, "
-                "prices, weather, sports results, or anything that may "
-                "have changed recently or that you're unsure about."
+                "Search the web for current or unknown *external* "
+                "information: news, prices, weather, sports results, or "
+                "facts about the world that may have changed recently. "
+                "Never use this for questions about who the user is, "
+                "what server/channel this is, or anything about this "
+                "conversation -- that's already given to you above, "
+                "answer it directly instead."
             ),
             "parameters": {
                 "type": "object",
@@ -153,8 +156,12 @@ Current Date: {now.strftime('%A, %B %d, %Y')}
 Current Time: {now.strftime('%I:%M %p')}
 {_location_block(speaker, location)}
 
-You have tools for web search and memory. Use them only when
-they genuinely apply -- most messages need no tool at all.{mention_line}
+You already know who you're talking to and where, from the info above --
+never use tools to figure out someone's identity or this conversation's
+context, just answer directly.
+
+You have tools for web search and memory. Use them only when they
+genuinely apply -- most messages need no tool at all.{mention_line}
 
 If a message is clearly sexual/NSFW, decline briefly and stay in
 character. Don't use tools for it.
@@ -262,7 +269,7 @@ def random_dm(user_id: str, username: str) -> str:
     """Generate a proactive, unprompted DM -- GUI reaching out first.
 
     No tools here on purpose: this is a one-shot "stray thought" message,
-    not a response to something, so there's nothing to search/remind/mention
+    not a response to something, so there's nothing to search/mention
     about. It does pull the user's top remembered facts (not
     relevance-filtered, since there's no current message to match against)
     to make it feel like she actually knows them.

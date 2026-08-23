@@ -1,9 +1,8 @@
 """Long-term memory: durable facts about a user.
 
-Renamed from the original memory.py for clarity now that it sits next to
-short_term.py. Storing is unchanged; retrieval is now paired with
-memory/relevance.py so callers can filter down to what's actually
-relevant instead of injecting everything into every prompt.
+Storing/retrieval unchanged. Retrieval is paired with memory/relevance.py
+so callers can filter down to what's actually relevant instead of
+injecting everything into every prompt.
 """
 from datetime import datetime
 

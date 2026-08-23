@@ -1,10 +1,13 @@
 """Shared sqlite connection and schema.
 
 The original project had three separate .db files with inconsistent,
-sometimes-wrong relative paths (short_term.py pointed at "memory.db" in
-the working directory while memory.py and reminders.py pointed inside a
-"memory/" folder). Everything now lives in one file under data/, whose
-absolute path is resolved once in config.py.
+sometimes-wrong relative paths. Everything now lives in one file under
+data/, whose absolute path is resolved once in config.py.
+
+No short_term_memory table: raw conversation history injection was
+removed (it caused local-model repetition loops -- see core/context.py).
+No reminders table: the reminder feature was removed at the user's
+request.
 """
 import sqlite3
 
@@ -20,18 +23,6 @@ def get_connection() -> sqlite3.Connection:
 def init_db():
     conn = get_connection()
     cur = conn.cursor()
-
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS short_term_memory (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id TEXT NOT NULL,
-            role TEXT NOT NULL,
-            message TEXT NOT NULL,
-            timestamp TEXT NOT NULL
-        )
-        """
-    )
 
     cur.execute(
         """

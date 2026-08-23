@@ -35,11 +35,9 @@ DB_PATH = str(DATA_DIR / "gui_ai.db")
 PERSONALITY_PATH = BASE_DIR / "personality.txt"
 
 # --- Memory tuning ----------------------------------------------------------------
-SHORT_TERM_LIMIT = int(os.getenv("SHORT_TERM_LIMIT", "10"))
-
-# Long-term memory extraction runs every N short-term turns instead of
-# after every single message -- keeps memory "consistent" (it still
-# happens regularly) without an extra LLM call on every reply.
+# Long-term memory extraction runs every N turns instead of after every
+# single message -- keeps memory "consistent" (it still happens
+# regularly) without an extra LLM call on every reply.
 MEMORY_EXTRACT_EVERY_N_TURNS = int(os.getenv("MEMORY_EXTRACT_EVERY_N_TURNS", "6"))
 
 # How many long-term memories can be injected into a single prompt, and
@@ -51,14 +49,6 @@ MAX_MEMORIES_INJECTED = int(os.getenv("MAX_MEMORIES_INJECTED", "3"))
 # She's only online ~2 hours/day, so this defaults tighter than you'd
 # normally want -- a wide interval would mean most sessions never fire one
 # at all. Picks a random wait between these two, per DM sent.
-RANDOM_DM_MIN_MINUTES = float(os.getenv("RANDOM_DM_MIN_MINUTES", "15"))
-RANDOM_DM_MAX_MINUTES = float(os.getenv("RANDOM_DM_MAX_MINUTES", "30"))
-
-# --- Random DMs ---------------------------------------------------------------
-# GUI can only run ~2 hours a day, so these default tighter than they
-# otherwise might -- a random interval between MIN and MAX minutes,
-# picking one opted-in user (via /dmme) each time. Over a 2 hour session
-# that's roughly 3-6 unprompted DMs across everyone who's opted in.
 RANDOM_DM_MIN_MINUTES = float(os.getenv("RANDOM_DM_MIN_MINUTES", "15"))
 RANDOM_DM_MAX_MINUTES = float(os.getenv("RANDOM_DM_MAX_MINUTES", "30"))
 

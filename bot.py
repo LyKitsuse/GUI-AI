@@ -1,21 +1,20 @@
 """GUI AI -- Discord entry point.
 
-Wires Discord events to the chat/vision/memory/reminder/search pipeline.
-All the actual logic lives in core/, memory/, tools/, and study/ -- this
-file should stay thin.
+Wires Discord events to the chat/vision/memory/search pipeline. All the
+actual logic lives in core/, memory/, tools/, and study/ -- this file
+should stay thin.
 
 Voice chat (STT/TTS) is intentionally a stub -- see voice/README.md.
 """
 import asyncio
 import random
-from datetime import datetime
 
 import discord
 from discord import app_commands
 
 import config
 from memory.db import init_db
-from memory import short_term, mentions
+from memory import mentions
 from memory.dm_manager import DMManager
 from memory.pipeline import maybe_extract_memory
 from core.chat import ask, random_dm
@@ -132,9 +131,7 @@ async def handle_message(message: discord.Message, content: str):
 
     await message.channel.send(reply)
 
-    short_term.add_short_term(user_id, "user", content)
-    short_term.add_short_term(user_id, "assistant", reply)
-    maybe_extract_memory(user_id)
+    maybe_extract_memory(user_id, content, reply)
 
 
 # ------------------------------------------------------------------
@@ -162,6 +159,7 @@ async def on_message(message: discord.Message):
         for mention in message.mentions:
             clean = clean.replace(f"<@{mention.id}>", "")
         await handle_message(message, clean.strip())
+
 
 async def random_dm_loop():
     """Periodically has GUI DM a random opted-in user out of the blue.
@@ -191,8 +189,6 @@ async def random_dm_loop():
 
             await user.send(message)
             dm_manager.mark_dmed(user_id)
-
-            short_term.add_short_term(user_id, "assistant", message)
         except Exception as e:
             print(f"[random_dm] failed to DM {user_id}: {e}")
 

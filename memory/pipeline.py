@@ -1,38 +1,41 @@
 """Paces long-term memory extraction so it doesn't run on every turn.
 
-Call maybe_extract_memory() from the Discord event-loop thread (i.e. from
-an `async def` handler, not from inside asyncio.to_thread) since it uses
-asyncio.create_task under the hood.
+No longer reads from stored conversation history (short_term memory was
+removed -- see core/context.py for why). Instead this extracts directly
+from each fresh user/assistant exchange as it happens, and uses an
+in-memory per-user counter to decide when to actually fire the extra LLM
+call. The counter resets if the bot restarts, which is fine given GUI
+typically runs in short online sessions rather than staying up 24/7.
+
+Trade-off worth knowing: because there's no stored window anymore,
+extraction only ever sees the single exchange it fires on, not the N
+turns in between. The explicit `remember` tool in core/chat.py covers
+anything the user wants guaranteed to stick regardless of this pacing.
 """
 import asyncio
+from collections import defaultdict
 
 import config
-from memory.short_term import get_short_term, count_since_last_extraction, trim_short_term
 from memory.long_term import add_memory
 from memory.extractor import extract_memories
 
+_turn_counts = defaultdict(int)
 
-def maybe_extract_memory(user_id: str):
-    """Fire off a background extraction pass every N turns.
 
-    Decoupled from the reply path on purpose: the user gets their answer
-    immediately, and the extra LLM call for memory extraction happens
-    after, without adding latency to the reply itself.
+def maybe_extract_memory(user_id: str, user_message: str, assistant_reply: str):
+    """Call from the Discord event-loop thread (an `async def` handler),
+    not from inside asyncio.to_thread -- this uses asyncio.create_task.
     """
-    turns = count_since_last_extraction(user_id)
+    _turn_counts[user_id] += 1
 
-    if turns == 0 or turns % config.MEMORY_EXTRACT_EVERY_N_TURNS != 0:
+    if _turn_counts[user_id] % config.MEMORY_EXTRACT_EVERY_N_TURNS != 0:
         return
 
-    asyncio.create_task(_extract_and_store(user_id))
+    asyncio.create_task(_extract_and_store(user_id, user_message, assistant_reply))
 
 
-async def _extract_and_store(user_id: str):
-    history = get_short_term(user_id, limit=config.MEMORY_EXTRACT_EVERY_N_TURNS * 2)
-    if not history:
-        return
-
-    conversation_text = "\n".join(f"{role}: {msg}" for role, msg in history)
+async def _extract_and_store(user_id: str, user_message: str, assistant_reply: str):
+    conversation_text = f"user: {user_message}\nassistant: {assistant_reply}"
 
     memories = await asyncio.to_thread(extract_memories, conversation_text)
 
@@ -46,5 +49,3 @@ async def _extract_and_store(user_id: str):
             )
         except (KeyError, TypeError):
             continue
-
-    trim_short_term(user_id)
