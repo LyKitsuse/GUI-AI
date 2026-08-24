@@ -1,133 +1,140 @@
-"""
-Background loop that watches every active voice session, waits for a
-user to stop talking, transcribes what they said, runs it through the
-same chat pipeline text messages use, and speaks the reply back.
+# voice/live_stt.py
+#
+# IMPORTANT — this is the most experimental file in the codebase.
+#
+# pycord's start_recording()/stop_recording() flow is normally a
+# "record everything, then get one finished callback" model, meant for
+# saving clips. For live back-and-forth dialogue we instead subclass
+# Sink and use write() directly as a live per-packet hook, then do our
+# own silence-based turn segmentation on top of that — start_recording
+# is called once when joining, and stop_recording only on leave.
+#
+# This assumes pycord's default sink hands write() raw 16-bit PCM at
+# 48kHz stereo, which matches its documented default. If a future
+# pycord version changes that, BYTES_PER_MS_STEREO_48K and the
+# transcribe_pcm() call in voice/stt.py are the two places to adjust.
 
-Started once in bot.py's on_ready:
-    client.loop.create_task(stt_loop())
-
-Deliberately does NOT import bot.py -- bot.py starts this loop, so that
-would be circular. Instead it talks to the same core/memory modules
-bot.py's own generate_reply() uses, so voice and text conversations stay
-consistent (personality, short-term memory, long-term extraction).
-"""
 import asyncio
-import os
 import time
 
+import discord
+
 import config
-from core.chat import ask
-from core.context import build_context
-from memory import short_term
-from memory.pipeline import maybe_extract_memory
+from voice.stt import transcribe_pcm
 
-from voice.receiver import active_receivers
-from voice.stt import transcribe_audio
-from voice.player import speak
-
-CHECK_INTERVAL = 0.5
-
-# (guild_id, user_id) -> True while an utterance is being processed, so we
-# don't kick off a second transcription for the same person before the
-# first one finishes.
-_processing = {}
+BYTES_PER_MS_STEREO_48K = 192  # 48000 samples/sec * 2 bytes * 2 channels / 1000 ms
 
 
-async def stt_loop():
-    while True:
-        await asyncio.sleep(CHECK_INTERVAL)
+class LiveSink(discord.sinks.Sink):
+    """Buffers raw PCM per user as pycord streams it in."""
 
-        for guild_id, receiver in list(active_receivers.items()):
-            for user_id in list(receiver.last_activity.keys()):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.buffers: dict[int, bytearray] = {}
+        self.last_active: dict[int, float] = {}
 
-                if not receiver.has_audio(user_id):
-                    continue
-
-                silent_for = time.time() - receiver.last_activity[user_id]
-
-                if silent_for < config.STT_SILENCE_SECONDS:
-                    continue
-
-                key = (guild_id, user_id)
-
-                if _processing.get(key):
-                    continue
-
-                _processing[key] = True
-
-                asyncio.create_task(
-                    _handle_utterance(guild_id, receiver, user_id)
-                )
-
-
-async def _handle_utterance(guild_id, receiver, user_id):
-    key = (guild_id, user_id)
-
-    try:
-        path = receiver.save_recording(user_id)
-
-        if not path:
+    def write(self, data, user):
+        if user is None:
             return
 
-        text = await asyncio.to_thread(transcribe_audio, path)
+        self.buffers.setdefault(user, bytearray())
+        self.buffers[user].extend(data)
+        self.last_active[user] = time.monotonic()
 
-        os.remove(path)
+    def pop_ready_segments(self):
+        """Returns [(user_id, pcm_bytes), ...] for users who've gone
+        quiet long enough that their utterance is probably finished,
+        clearing those buffers as it goes."""
+
+        ready = []
+        now = time.monotonic()
+
+        for user_id, last in list(self.last_active.items()):
+            buf = self.buffers.get(user_id)
+            if not buf:
+                continue
+
+            silent_for = now - last
+            duration_ms = len(buf) / BYTES_PER_MS_STEREO_48K
+
+            if silent_for >= config.VC_SILENCE_SECONDS and duration_ms >= config.VC_MIN_SPEECH_MS:
+                ready.append((user_id, bytes(buf)))
+                self.buffers[user_id] = bytearray()
+
+        return ready
+
+
+class VoiceSession:
+    """Owns the live listen -> transcribe -> respond loop for one voice
+    connection."""
+
+    def __init__(self, voice_client: discord.VoiceClient, on_utterance):
+        self.voice_client = voice_client
+        self.sink = LiveSink()
+        self.on_utterance = on_utterance
+        self._task: asyncio.Task | None = None
+        self._running = False
+
+    def start(self) -> bool:
+        """Tries to start live listening. Returns True if it actually
+        started, False if it couldn't — right now that's expected, since
+        Discord's DAVE encryption currently breaks voice-receive upstream
+        in pycord for every bot: https://github.com/Pycord-Development/pycord/issues/3139
+        TTS playback is unaffected, so the voice connection is still worth keeping."""
+
+        self._running = True
+
+        try:
+            self.voice_client.start_recording(self.sink, self._on_finished)
+        except Exception as e:
+            print(f"[voice] could not start listening (DAVE-related, see "
+                f"https://github.com/Pycord-Development/pycord/issues/3139): {e}")
+            self._running = False
+            return False
+
+        self._task = asyncio.create_task(self._monitor_loop())
+        return True
+
+    async def _on_finished(self, sink, *args):
+        # Fires once, when stop_recording() runs. Real-time handling
+        # already happens in _monitor_loop, so there's nothing to do here.
+        pass
+
+    async def _monitor_loop(self):
+        while self._running:
+            await asyncio.sleep(0.3)
+
+            try:
+                segments = self.sink.pop_ready_segments()
+            except Exception as e:
+                print("[voice] segment error:", e)
+                continue
+
+            for user_id, pcm in segments:
+                asyncio.create_task(self._handle_segment(user_id, pcm))
+
+    async def _handle_segment(self, user_id: int, pcm: bytes):
+        loop = asyncio.get_running_loop()
+
+        try:
+            text = await loop.run_in_executor(None, transcribe_pcm, pcm)
+        except Exception as e:
+            print("[voice] transcription error:", e)
+            return
 
         if not text:
             return
 
-        print(f"[STT] {user_id}: {text}")
+        try:
+            await self.on_utterance(user_id, text)
+        except Exception as e:
+            print("[voice] on_utterance error:", e)
 
-        member = receiver.members.get(user_id)
-
-        reply = await asyncio.to_thread(
-            _generate_voice_reply, receiver, user_id, text, member
-        )
-
-        if receiver.voice_client:
-            await speak(reply, receiver.voice_client)
-
-    except Exception as e:
-        print("STT handling error:", e)
-
-    finally:
-        _processing[key] = False
-
-
-def _generate_voice_reply(receiver, user_id_int, text, member) -> str:
-    """Blocking work -- run via asyncio.to_thread, same rule as bot.py's
-    generate_reply(): no event-loop calls from in here."""
-    user_id = str(user_id_int)
-
-    speaker = None
-    location = None
-
-    if member is not None:
-        speaker = {
-            "display_name": member.display_name,
-            "username": str(member),
-        }
-
-        vc = receiver.voice_client
-        if vc and vc.channel and vc.channel.guild:
-            location = {
-                "guild_name": vc.channel.guild.name,
-                "channel_name": vc.channel.name,
-            }
-
-    context = build_context(user_id, text, "")
-
-    reply = ask(
-        user_id,
-        text,
-        context=context,
-        speaker=speaker,
-        location=location,
-        mentionable_users=[],  # spoken replies don't @ mention
-    )
-
-    short_term.add_short_term(user_id, "user", text)
-    short_term.add_short_term(user_id, "assistant", reply)
-    maybe_extract_memory(user_id)
-
-    return reply
+    def stop(self):
+        self._running = False
+        if self._task:
+            self._task.cancel()
+        try:
+            self.voice_client.stop_recording()
+        except Exception:
+            pass

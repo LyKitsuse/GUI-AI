@@ -1,58 +1,71 @@
-"""Tracks per-user document reading sessions (PDF/DOCX/PPTX/TXT/MD uploads)."""
-import os
+# study/manager.py
 
-from study.loader import load_document
-from study.session import StudySession
+import config
+
+from .loader import load_document
+from .session import StudySession
+
+STUDY_EXTENSIONS = (".pdf", ".docx", ".pptx", ".txt", ".md")
 
 
 class StudyManager:
-    SUPPORTED_EXTENSIONS = (".pdf", ".docx", ".pptx", ".txt", ".md")
-
     def __init__(self):
         self.sessions = {}
 
-    def get_session(self, user_id: str) -> StudySession:
+    def get_session(self, user_id) -> StudySession:
         if user_id not in self.sessions:
             self.sessions[user_id] = StudySession()
         return self.sessions[user_id]
 
-    def has_session(self, user_id: str) -> bool:
-        return user_id in self.sessions
+    def has_session(self, user_id) -> bool:
+        session = self.sessions.get(user_id)
+        return session is not None and session.current_document is not None
 
     async def process_upload(self, message) -> bool:
-        attachment = message.attachments[0]
-
-        if not attachment.filename.lower().endswith(self.SUPPORTED_EXTENSIONS):
+        if not message.attachments:
             return False
 
-        await message.channel.send("📚 Reading your document...")
+        attachment = message.attachments[0]
 
-        os.makedirs("temp", exist_ok=True)
-        save_path = f"temp/{attachment.filename}"
-        await attachment.save(save_path)
+        if not attachment.filename.lower().endswith(STUDY_EXTENSIONS):
+            return False
 
-        text = load_document(save_path)
+        await message.channel.send("Reading your document, hang on...")
+
+        save_path = config.TEMP_DIR / attachment.filename
+        await attachment.save(str(save_path))
+
+        try:
+            text = load_document(str(save_path))
+        except Exception as e:
+            await message.channel.send(f"Couldn't read that file: {e}")
+            return True
 
         session = self.get_session(str(message.author.id))
         session.add_document(attachment.filename, text)
 
         await message.channel.send(
-            f"Done! I finished reading **{attachment.filename}**.\n"
-            f"It contains about **{len(text.split())} words**.\n\n"
-            f"What would you like to do with it?"
+            f"Done reading **{attachment.filename}**. "
+            f"About **{len(text.split())} words**. What do you want to do with it?"
         )
 
         return True
 
-    def get_context(self, user_id: str) -> str:
+    def get_context(self, user_id) -> str:
         session = self.get_session(user_id)
         text = session.get_current_text()
 
         if not text:
             return ""
 
-        return (
-            "Current Study Document\n"
-            f"Filename: {session.get_current_document()}\n\n"
-            f"Document:\n{text[:12000]}"
-        )
+        return f"""
+Current Study Document
+
+Filename: {session.get_current_document()}
+
+Document:
+{text[:12000]}
+"""
+
+    def clear(self, user_id):
+        self.sessions.pop(user_id, None)

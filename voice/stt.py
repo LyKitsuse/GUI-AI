@@ -1,11 +1,10 @@
-"""
-Speech-to-text using a local faster-whisper model.
+# voice/stt.py
+#
+# Local, offline STT using faster-whisper. transcribe_pcm() is blocking
+# (CPU-bound) — always call it from a worker thread, never directly on
+# the event loop. See voice/live_stt.py, which does exactly that.
 
-Settings come from config.py (STT_MODEL_SIZE / STT_DEVICE /
-STT_COMPUTE_TYPE) rather than being hardcoded here, matching the rest of
-the project's "every tunable knob lives in config.py" convention. The
-model is loaded once and cached -- loading it is the slow part.
-"""
+import numpy as np
 from faster_whisper import WhisperModel
 
 import config
@@ -13,35 +12,51 @@ import config
 _model = None
 
 
-def _get_model():
+def get_model() -> WhisperModel:
     global _model
 
     if _model is None:
         print(
-            f"Loading faster-whisper model '{config.STT_MODEL_SIZE}' "
-            f"on {config.STT_DEVICE}..."
+            f"[stt] loading faster-whisper model '{config.WHISPER_MODEL_SIZE}' "
+            f"on {config.WHISPER_DEVICE} ({config.WHISPER_COMPUTE_TYPE})..."
         )
         _model = WhisperModel(
-            config.STT_MODEL_SIZE,
-            device=config.STT_DEVICE,
-            compute_type=config.STT_COMPUTE_TYPE,
+            config.WHISPER_MODEL_SIZE,
+            device=config.WHISPER_DEVICE,
+            compute_type=config.WHISPER_COMPUTE_TYPE,
         )
-        print("Whisper model loaded.")
 
     return _model
 
 
-def transcribe_audio(path) -> str:
-    """Transcribe a WAV file to text. Returns '' if nothing intelligible was said."""
-    model = _get_model()
+def _resample(audio: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
+    if orig_sr == target_sr or len(audio) == 0:
+        return audio
 
-    segments, _info = model.transcribe(
-        str(path),
-        language="en",
-        vad_filter=True,  # drops silent / non-speech chunks
-        beam_size=5,
-    )
+    duration = len(audio) / orig_sr
+    target_len = max(1, int(duration * target_sr))
+    x_old = np.linspace(0, duration, num=len(audio))
+    x_new = np.linspace(0, duration, num=target_len)
+    return np.interp(x_new, x_old, audio).astype(np.float32)
+
+
+def transcribe_pcm(pcm_bytes: bytes, sample_rate: int = 48000, channels: int = 2) -> str:
+    """Transcribes raw 16-bit signed PCM audio — the format pycord's
+    voice sinks hand back (48kHz, stereo, by default) — using
+    faster-whisper. Blocking; run in an executor."""
+
+    if not pcm_bytes:
+        return ""
+
+    audio = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+
+    if channels == 2 and len(audio) % 2 == 0:
+        audio = audio.reshape(-1, 2).mean(axis=1)
+
+    audio = _resample(audio, sample_rate, 16000)
+
+    model = get_model()
+    segments, _ = model.transcribe(audio, language="en", vad_filter=True)
 
     text = " ".join(segment.text.strip() for segment in segments)
-
     return text.strip()

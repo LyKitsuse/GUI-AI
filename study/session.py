@@ -1,12 +1,11 @@
-"""Per-user study session: tracks uploaded documents and which is active."""
-
+# study/session.py
 
 class StudySession:
     def __init__(self):
         self.documents = {}
         self.current_document = None
 
-    def add_document(self, filename: str, text: str):
+    def add_document(self, filename, text):
         self.documents[filename] = text
         self.current_document = filename
 
@@ -16,4 +15,4 @@ class StudySession:
     def get_current_text(self):
         if self.current_document is None:
             return None
-        return self.documents[self.current_document]
+        return self.documents.get(self.current_document)

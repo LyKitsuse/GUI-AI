@@ -1,263 +1,332 @@
-"""GUI AI -- Discord entry point.
+# bot.py
+#
+# Migrated from discord.py to pycord (py-cord). Notable differences
+# from the old codebase:
+#   - discord.Bot + @bot.slash_command() instead of app_commands.CommandTree
+#     (pycord auto-syncs slash commands, no manual tree.sync() dance)
+#   - pycord's built-in discord.sinks handles voice-receive natively, so
+#     the old discord-ext-voice-recv dependency and manual OpusDecoder
+#     are gone entirely
+#   - opus loading is now portable (voice/opus_loader.py) instead of a
+#     hardcoded Windows path
 
-Wires Discord events to the chat/vision/memory/search pipeline. All the
-actual logic lives in core/, memory/, tools/, and study/ -- this file
-should stay thin.
-
-Voice chat (STT/TTS) is intentionally a stub -- see voice/README.md.
-"""
 import asyncio
-import random
+from datetime import datetime
 
 import discord
-from discord import app_commands
+from discord.ext import tasks
 
 import config
-from memory.db import init_db
-from memory import mentions
+from voice.opus_loader import ensure_opus_loaded
+
+ensure_opus_loaded()
+
+from ai.chat import ask_ai
+from ai.vision import describe_image
+from core.context import build_vc_awareness
+from core.prompt_builder import create_prompt, create_voice_prompt, save_chat_history
 from memory.dm_manager import DMManager
-from memory.pipeline import maybe_extract_memory
-from core.chat import ask, random_dm
-from core.vision import describe_image
-from core.context import build_context
+from memory.long_term import clear_memories, init_memory
+from memory.reminders import (
+    add_reminder,
+    complete_reminder,
+    delete_reminder,
+    get_pending_reminders,
+    get_reminders_by_user,
+    init_reminders,
+)
+from memory.short_term import clear_short_term, init_short_term
 from study.manager import StudyManager
-from voice.setup import try_load_opus, opus_ready
+from tools.search import search_web
+from voice.live_stt import VoiceSession
+from voice.player import speak
 
-# ------------------------------------------------------------------
-# Setup
-# ------------------------------------------------------------------
+# ==============================
+# Initialization
+# ==============================
 
-init_db()
-try_load_opus()
+init_reminders()
+init_memory()
+init_short_term()
 
-study_manager = StudyManager()
 dm_manager = DMManager()
+study_manager = StudyManager()
 
 intents = discord.Intents.default()
 intents.message_content = True
 intents.voice_states = True
+intents.members = True  # needed for VC-occupant awareness; enable in the Dev Portal too
 
-client = discord.Client(intents=intents)
-tree = app_commands.CommandTree(client)
+bot = discord.Bot(intents=intents)
 
-
-# ------------------------------------------------------------------
-# Core reply pipeline
-# ------------------------------------------------------------------
-
-def generate_reply(
-    user_id: str,
-    message: str,
-    image_bytes: bytes | None,
-    speaker: dict,
-    location: dict | None,
-    mentionable_users: list,
-) -> str:
-    """Blocking work: run in a thread via asyncio.to_thread. Do not call
-    asyncio.create_task from in here -- there's no event loop in this
-    thread. Memory extraction scheduling happens in handle_message()
-    instead, after this returns.
-    """
-    image_description = describe_image(image_bytes) if image_bytes else None
-
-    study_context = (
-        study_manager.get_context(user_id) if study_manager.has_session(user_id) else ""
-    )
-
-    context = build_context(user_id, message, study_context)
-
-    return ask(
-        user_id,
-        message,
-        context=context,
-        image_description=image_description,
-        speaker=speaker,
-        location=location,
-        mentionable_users=mentionable_users,
-    )
+voice_sessions: dict[int, VoiceSession] = {}
+turn_counts: dict[str, int] = {}
 
 
-def _build_speaker(message: discord.Message) -> dict:
-    return {
-        "display_name": message.author.display_name,
-        "username": str(message.author),
-    }
+# ==============================
+# Helpers
+# ==============================
+
+def is_owner(user_id: int) -> bool:
+    return bool(config.OWNER_ID) and user_id == config.OWNER_ID
 
 
-def _build_location_and_mentions(message: discord.Message):
-    """Returns (location, mentionable_users) for the current channel.
-
-    location is None for DMs. mentionable_users is only populated in
-    guild channels, and only with opted-in users who are actually members
-    of that guild.
-    """
-    if not message.guild:
-        return None, []
-
-    location = {
-        "guild_name": message.guild.name,
-        "channel_name": getattr(message.channel, "name", "unknown"),
-    }
-
-    mentionable_users = [
-        (user_id, username)
-        for user_id, username in mentions.get_opted_in_users()
-        if message.guild.get_member(int(user_id)) is not None
-    ]
-
-    return location, mentionable_users
+def clean_mentions(message: discord.Message) -> str:
+    text = message.content
+    for mention in message.mentions:
+        text = text.replace(f"<@{mention.id}>", "").replace(f"<@!{mention.id}>", "")
+    return text.strip()
 
 
-async def handle_message(message: discord.Message, content: str):
+async def generate_reply(user_id: str, message: discord.Message, clean_text: str, image_bytes: bytes | None) -> str:
+    image_description = ""
+
+    if image_bytes:
+        try:
+            image_description = await asyncio.to_thread(describe_image, image_bytes, clean_text)
+        except Exception as e:
+            print("[vision] error:", e)
+
+    prompt = create_prompt(user_id, message, clean_text, study_manager, image_description)
+    result = await asyncio.to_thread(ask_ai, prompt)
+
+    reminder = result.get("reminder", {})
+    if reminder.get("create"):
+        add_reminder(user_id, reminder.get("message", ""), reminder.get("time", ""))
+
+    search = result.get("search", {})
+    if search.get("needed"):
+        query = search.get("query", "")
+        print("[search] querying:", query)
+        web_results = await asyncio.to_thread(search_web, query)
+
+        followup_prompt = f"""Answer the user's question using these search results.
+
+Search Results:
+{web_results}
+
+{prompt}
+"""
+        result = await asyncio.to_thread(ask_ai, followup_prompt)
+
+    return result.get("reply", "...my brain glitched, try again?")
+
+
+# ==============================
+# Events
+# ==============================
+
+@bot.event
+async def on_ready():
+    print(f"Logged in as {bot.user}")
+    if not reminder_loop.is_running():
+        reminder_loop.start()
+
+
+@bot.event
+async def on_message(message: discord.Message):
+    if message.author.bot:
+        return
+
     user_id = str(message.author.id)
 
     image_bytes = None
     if message.attachments:
         attachment = message.attachments[0]
-
         if attachment.content_type and attachment.content_type.startswith("image/"):
             image_bytes = await attachment.read()
 
-        if await study_manager.process_upload(message):
+        handled = await study_manager.process_upload(message)
+        if handled:
             return
 
-    speaker = _build_speaker(message)
-    location, mentionable_users = _build_location_and_mentions(message)
+    is_dm = isinstance(message.channel, discord.DMChannel)
+    is_mention = bot.user in message.mentions
+
+    if not is_dm and not is_mention:
+        return
+
+    if is_dm and not is_owner(message.author.id) and not dm_manager.is_allowed(message.author.id):
+        await message.channel.send("I don't have DMs open for you yet. Ask Lykus to enable it.")
+        return
+
+    clean_text = clean_mentions(message) if is_mention else message.content
 
     async with message.channel.typing():
-        reply = await asyncio.to_thread(
-            generate_reply, user_id, content, image_bytes, speaker, location, mentionable_users
-        )
+        reply = await generate_reply(user_id, message, clean_text, image_bytes)
 
-    await message.channel.send(reply)
-
-    maybe_extract_memory(user_id, content, reply)
-
-
-# ------------------------------------------------------------------
-# Discord events
-# ------------------------------------------------------------------
-
-@client.event
-async def on_ready():
-    await tree.sync()
-    client.loop.create_task(random_dm_loop())
-    print(f"Logged in as {client.user}")
-
-
-@client.event
-async def on_message(message: discord.Message):
-    if message.author == client.user:
+    if reply.strip() == "Filtered":
+        await message.channel.send("...yeah I'm not touching that one.")
         return
 
-    if isinstance(message.channel, discord.DMChannel):
-        await handle_message(message, message.content)
+    await message.channel.send(reply[:2000])
+
+    if is_mention and message.guild and message.guild.voice_client and message.guild.voice_client.is_connected():
+        asyncio.create_task(speak(message.guild.voice_client, reply))
+
+    if is_dm:
+        dm_manager.touch(message.author.id)
+
+    turn_counts[user_id] = turn_counts.get(user_id, 0) + 1
+    save_chat_history(user_id, clean_text, reply, turn_counts[user_id])
+
+
+# ==============================
+# Background tasks
+# ==============================
+
+@tasks.loop(seconds=30)
+async def reminder_loop():
+    now = datetime.now().strftime("%H:%M")
+    reminders = get_pending_reminders()
+
+    for reminder_id, user_id, msg, remind_time in reminders:
+        if remind_time == now:
+            try:
+                user = await bot.fetch_user(int(user_id))
+                await user.send(f"🔔 Reminder: {msg}")
+            except Exception as e:
+                print("[reminder] failed to DM:", e)
+            complete_reminder(reminder_id)
+
+
+# ==============================
+# Slash Commands
+# ==============================
+
+@bot.slash_command(name="ping", description="Check if GUI is online")
+async def ping(ctx: discord.ApplicationContext):
+    await ctx.respond("Pong.")
+
+
+@bot.slash_command(name="summon", description="Bring GUI into your voice channel to listen and talk")
+async def summon(ctx: discord.ApplicationContext):
+    await ctx.defer()
+
+    if not ctx.author.voice:
+        await ctx.followup.send("Join a voice channel first.")
         return
 
-    if client.user in message.mentions:
-        clean = message.content
-        for mention in message.mentions:
-            clean = clean.replace(f"<@{mention.id}>", "")
-        await handle_message(message, clean.strip())
+    channel = ctx.author.voice.channel
+    voice_client = await channel.connect()
+
+    async def on_utterance(user_id: int, text: str):
+        member = channel.guild.get_member(user_id)
+        display_name = member.display_name if member else str(user_id)
+        uid = str(user_id)
+
+        vc_context = build_vc_awareness(channel)
+        prompt = create_voice_prompt(uid, vc_context, text)
+
+        result = await asyncio.to_thread(ask_ai, prompt)
+        reply = result.get("reply", "")
+
+        if not reply or reply.strip() == "Filtered":
+            return
+
+        await ctx.channel.send(f"🎙️ **{display_name}:** {text}\n**GUI:** {reply}")
+        await speak(voice_client, reply)
+
+        turn_counts[uid] = turn_counts.get(uid, 0) + 1
+        save_chat_history(uid, f"[voice] {text}", reply, turn_counts[uid])
+
+        session = VoiceSession(voice_client, on_utterance)
+        listening = session.start()
+        voice_sessions[ctx.guild.id] = session
+
+        if listening:
+            await ctx.followup.send(f"Joined **{channel.name}**. I'm listening.")
+        else:
+            await ctx.followup.send(
+                f"Joined **{channel.name}**, but I can't actually hear anyone in here right now — "
+                "Discord's new voice encryption (DAVE) currently breaks live voice listening for "
+                "bots in general, pycord included. Tracking it here: "
+                "https://github.com/Pycord-Development/pycord/issues/3139\n"
+                "I can still talk out loud if you @ mention me in text while I'm in the call."
+            )
 
 
-async def random_dm_loop():
-    """Periodically has GUI DM a random opted-in user out of the blue.
+@bot.slash_command(name="leave", description="Disconnect GUI from voice")
+async def leave(ctx: discord.ApplicationContext):
+    session = voice_sessions.pop(ctx.guild.id, None)
+    if session:
+        session.stop()
 
-    Interval is randomized between RANDOM_DM_MIN_MINUTES and
-    RANDOM_DM_MAX_MINUTES each cycle -- tuned tighter by default since
-    she's typically only online a couple hours a day, so there's less
-    total time for this to happen organically. Tune both in .env.
-    """
-    await client.wait_until_ready()
+    if ctx.voice_client:
+        await ctx.voice_client.disconnect()
 
-    while not client.is_closed():
-        wait_minutes = random.uniform(config.RANDOM_DM_MIN_MINUTES, config.RANDOM_DM_MAX_MINUTES)
-        await asyncio.sleep(wait_minutes * 60)
-
-        candidates = dm_manager.get_enabled_users()
-        if not candidates:
-            continue
-
-        user_id = random.choice(candidates)
-
-        try:
-            user = await client.fetch_user(int(user_id))
-            username = dm_manager.users.get(user_id, {}).get("username", str(user))
-
-            message = await asyncio.to_thread(random_dm, user_id, username)
-
-            await user.send(message)
-            dm_manager.mark_dmed(user_id)
-        except Exception as e:
-            print(f"[random_dm] failed to DM {user_id}: {e}")
+    await ctx.respond("Left the call.")
 
 
-# ------------------------------------------------------------------
-# Slash commands
-# ------------------------------------------------------------------
+@bot.slash_command(name="search", description="Search the web and get an answer")
+async def search(ctx: discord.ApplicationContext, query: str):
+    await ctx.defer()
 
-@tree.command(name="ping", description="Replies with pong")
-async def ping(interaction: discord.Interaction):
-    await interaction.response.send_message("Pong!")
+    web_results = await asyncio.to_thread(search_web, query)
+    prompt = f"""Answer using these search results.
 
+Search Results:
+{web_results}
 
-@tree.command(name="mentionme", description="Let GUI @ mention you in server conversations")
-@app_commands.describe(enabled="Turn mentions on or off")
-async def mentionme(interaction: discord.Interaction, enabled: bool):
-    mentions.set_mention_opt_in(str(interaction.user.id), str(interaction.user), enabled)
-    status = "on" if enabled else "off"
-    await interaction.response.send_message(
-        f"Mentions turned **{status}** for you.", ephemeral=True
-    )
+User question:
+{query}
+"""
+    result = await asyncio.to_thread(ask_ai, prompt)
+    await ctx.followup.send(result.get("reply", "Couldn't find anything useful.")[:2000])
 
 
-@tree.command(name="dmme", description="Let GUI randomly DM you out of the blue sometimes")
-@app_commands.describe(enabled="Turn random DMs on or off")
-async def dmme(interaction: discord.Interaction, enabled: bool):
-    if enabled:
-        dm_manager.allow(str(interaction.user.id), str(interaction.user))
+@bot.slash_command(name="forget", description="Clear what GUI remembers about you")
+async def forget(ctx: discord.ApplicationContext):
+    user_id = str(ctx.author.id)
+    clear_memories(user_id)
+    clear_short_term(user_id)
+    await ctx.respond("Alright, wiped what I remembered about you.")
+
+
+@bot.slash_command(name="reminders", description="List your pending reminders")
+async def reminders_cmd(ctx: discord.ApplicationContext):
+    rows = get_reminders_by_user(str(ctx.author.id))
+
+    if not rows:
+        await ctx.respond("You don't have any reminders set.")
+        return
+
+    lines = [f"`#{r_id}` {r_time} — {r_msg}" for r_id, r_msg, r_time in rows]
+    await ctx.respond("\n".join(lines)[:2000])
+
+
+@bot.slash_command(name="cancelreminder", description="Cancel one of your reminders")
+async def cancel_reminder_cmd(ctx: discord.ApplicationContext, reminder_id: int):
+    rows = get_reminders_by_user(str(ctx.author.id))
+
+    if not any(r_id == reminder_id for r_id, _, _ in rows):
+        await ctx.respond("Couldn't find that reminder under your name.")
+        return
+
+    delete_reminder(reminder_id)
+    await ctx.respond(f"Cancelled reminder `#{reminder_id}`.")
+
+
+@bot.slash_command(name="dmaccess", description="[Owner] Allow or revoke a user's DM access")
+async def dmaccess(ctx: discord.ApplicationContext, user: discord.User, allow: bool):
+    if not is_owner(ctx.author.id):
+        await ctx.respond("Only Lykus can do that.", ephemeral=True)
+        return
+
+    if allow:
+        dm_manager.allow(user.id, str(user))
+        await ctx.respond(f"{user} can now DM me.")
     else:
-        dm_manager.disable(str(interaction.user.id))
-
-    status = "on" if enabled else "off"
-    await interaction.response.send_message(
-        f"Random DMs turned **{status}** for you.", ephemeral=True
-    )
+        dm_manager.disable(user.id)
+        await ctx.respond(f"{user} can no longer DM me.")
 
 
-@tree.command(name="summon", description="Summons the AI into your voice channel")
-async def summon(interaction: discord.Interaction):
-    await interaction.response.defer()
-
-    if not opus_ready():
-        await interaction.followup.send(
-            "Voice isn't set up yet -- set OPUS_DLL_PATH in .env first."
-        )
-        return
-
-    if not interaction.user.voice:
-        await interaction.followup.send("Join a voice channel first")
-        return
-
-    try:
-        import discord.ext.voice_recv as voice_recv
-    except ImportError:
-        await interaction.followup.send("Voice extension isn't installed.")
-        return
-
-    channel = interaction.user.voice.channel
-    await channel.connect(cls=voice_recv.VoiceRecvClient)
-    await interaction.followup.send(
-        "Connected. (Listening/STT is still WIP -- see voice/README.md)"
-    )
-
-
-# ------------------------------------------------------------------
+# ==============================
 # Start
-# ------------------------------------------------------------------
+# ==============================
 
 if __name__ == "__main__":
     if not config.DISCORD_TOKEN:
-        raise SystemExit("DISCORD_TOKEN is not set -- add it to your .env file.")
-    client.run(config.DISCORD_TOKEN)
+        raise SystemExit("DISCORD_TOKEN is not set. Check your .env file.")
+
+    bot.run(config.DISCORD_TOKEN)

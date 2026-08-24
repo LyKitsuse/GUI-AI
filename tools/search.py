@@ -1,16 +1,9 @@
-"""Web search, exposed to the chat model as the `web_search` tool.
+# tools/search.py
 
-Logic is unchanged from the original -- just wrapped so a search engine
-hiccup returns a message the model can react to instead of crashing the
-whole reply.
-"""
 from ddgs import DDGS
 
 
 def search_web(query: str, max_results: int = 5) -> str:
-    if not query:
-        return "No query provided."
-
     try:
         with DDGS() as ddgs:
             results = list(ddgs.text(query, max_results=max_results))
@@ -20,8 +13,12 @@ def search_web(query: str, max_results: int = 5) -> str:
     if not results:
         return "No results found."
 
-    formatted = [
-        f"Title: {r['title']}\nURL: {r['href']}\nSnippet: {r['body']}"
-        for r in results
-    ]
-    return "\n\n".join(formatted)
+    formatted = []
+    for r in results:
+        formatted.append(
+            f"Title: {r.get('title', '')}\n"
+            f"URL: {r.get('href', '')}\n"
+            f"Snippet: {r.get('body', '')}\n"
+        )
+
+    return "\n".join(formatted)

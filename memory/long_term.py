@@ -1,42 +1,66 @@
-"""Long-term memory: durable facts about a user.
+# memory/long_term.py
+#
+# Long-term facts about a user (preferences, personal facts, important
+# events). DB location comes from config so it lives under data/
+# consistently instead of the old mix of "memory/memories.db" vs the
+# root-level "memory.db" the short-term store used.
 
-Storing/retrieval unchanged. Retrieval is paired with memory/relevance.py
-so callers can filter down to what's actually relevant instead of
-injecting everything into every prompt.
-"""
+import sqlite3
 from datetime import datetime
 
-from memory.db import get_connection
+import config
+
+DB = config.MEMORIES_DB
 
 
-def add_memory(user_id: str, memory_type: str, content: str, importance: int = 5):
-    conn = get_connection()
-    conn.execute(
-        """
-        INSERT INTO memories (user_id, type, content, importance, created_at)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (user_id, memory_type, content, importance, datetime.now().isoformat()),
+def init_memory():
+    conn = sqlite3.connect(DB)
+    cursor = conn.cursor()
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS memories(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT,
+        type TEXT,
+        content TEXT,
+        importance INTEGER,
+        created_at TEXT
     )
+    """)
     conn.commit()
     conn.close()
 
 
-def get_all_memories(user_id: str, limit: int = 25):
-    """Returns (content, importance) tuples, most important first.
-
-    This is intentionally a wide pull -- narrowing to what's relevant for
-    a specific message happens in memory/relevance.py, not here.
-    """
-    conn = get_connection()
-    rows = conn.execute(
-        """
-        SELECT content, importance FROM memories
-        WHERE user_id = ?
-        ORDER BY importance DESC, id DESC
-        LIMIT ?
-        """,
-        (user_id, limit),
-    ).fetchall()
+def add_memory(user_id, memory_type, content, importance=5):
+    conn = sqlite3.connect(DB)
+    cursor = conn.cursor()
+    cursor.execute("""
+    INSERT INTO memories (user_id, type, content, importance, created_at)
+    VALUES (?, ?, ?, ?, ?)
+    """, (user_id, memory_type, content, importance, datetime.now().isoformat()))
+    conn.commit()
     conn.close()
-    return rows
+
+
+def get_memories(user_id, limit=None):
+    limit = limit or config.MAX_MEMORIES_INJECTED
+
+    conn = sqlite3.connect(DB)
+    cursor = conn.cursor()
+    cursor.execute("""
+    SELECT content FROM memories
+    WHERE user_id = ?
+    ORDER BY importance DESC, id DESC
+    LIMIT ?
+    """, (user_id, limit))
+    result = cursor.fetchall()
+    conn.close()
+
+    return [row[0] for row in result]
+
+
+def clear_memories(user_id):
+    conn = sqlite3.connect(DB)
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM memories WHERE user_id = ?", (user_id,))
+    conn.commit()
+    conn.close()

@@ -1,8 +1,24 @@
-discord.py
-python-dotenv
-openai
-ddgs
-PyMuPDF
-python-docx
-python-pptx
-discord-ext-voice-recv
+# Discord
+py-cord[voice]>=2.6.0
+PyNaCl>=1.5.0
+
+# AI (LM Studio via OpenAI-compatible API)
+openai>=1.30.0
+
+# Config
+python-dotenv>=1.0.1
+
+# Study feature (pdf/docx/pptx)
+PyMuPDF>=1.24.0
+python-docx>=1.1.2
+python-pptx>=0.6.23
+
+# Web search
+ddgs>=6.0.0
+
+# Voice: speech-to-text
+faster-whisper>=1.0.3
+numpy>=1.26.0
+
+# Voice: text-to-speech
+edge-tts>=6.1.12

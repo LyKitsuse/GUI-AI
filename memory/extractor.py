@@ -1,34 +1,34 @@
-"""Long-term memory extraction.
+# memory/extractor.py
+#
+# NOTE on a bug fixed here: the old extractor called ask_ai(prompt) —
+# the function that wraps every reply in a {"reply": ..., "reminder":
+# ..., "search": ...} envelope — and then tried to json.loads() the
+# result expecting a plain array of memories. That parse would either
+# fail outright, or "succeed" and hand back the wrong shape entirely.
+# This uses ai.chat.ask_ai_plain instead, which returns a bare
+# completion with no envelope, so the array comes back as written.
 
-Important fix vs. the original: the old extractor.py called ask_ai(),
-which wraps every request in GUI-sama's persona and forces a completely
-different JSON contract (reply/reminder/search). Asking that same
-pipeline to also return a plain memory-list JSON array meant the model
-was juggling two contradictory instructions in one call, which is
-exactly the kind of thing that makes JSON parsing fail. This module talks
-to the LLM directly with one small, focused prompt instead.
+from ai.chat import ask_ai_plain
+from core.json_utils import safe_json_loads
 
-Pacing (how often this runs) lives in memory/pipeline.py, not here.
-"""
-import json
+EXTRACTION_PROMPT = """
+Extract important long-term memories from this conversation.
 
-import config
-from core.llm_client import client
+Only remember:
+- Preferences
+- Personal facts
+- Important events
 
+Do not remember:
+- Greetings
+- Questions
+- Temporary things
 
-EXTRACTION_PROMPT = """You extract durable long-term facts from a short conversation snippet.
+Return ONLY a JSON array, nothing else. Format:
 
-Only extract:
-- Stated preferences
-- Personal facts (job, school, location, etc.)
-- Important ongoing events or projects
-
-Do not extract:
-- Greetings, small talk, questions
-- Anything temporary or already obvious from context
-
-Return ONLY a JSON array, no markdown, no commentary. Example:
-[{{"type": "profile", "memory": "User is studying Computer Science", "importance": 7}}]
+[
+  {{"type": "profile", "memory": "User likes Minecraft", "importance": 8}}
+]
 
 If nothing is worth remembering, return [].
 
@@ -37,23 +37,8 @@ Conversation:
 """
 
 
-def extract_memories(conversation_text: str):
-    prompt = EXTRACTION_PROMPT.format(conversation=conversation_text)
-
-    response = client.chat.completions.create(
-        model=config.CHAT_MODEL,
-        messages=[{"role": "user", "content": prompt}],
-        temperature=0,
-    )
-
-    raw = (response.choices[0].message.content or "").strip()
-
-    if raw.startswith("```"):
-        raw = raw.replace("```json", "").replace("```", "").strip()
-
-    try:
-        memories = json.loads(raw)
-        return memories if isinstance(memories, list) else []
-    except json.JSONDecodeError:
-        print("[memory.extractor] failed to parse extraction output:", raw)
-        return []
+def extract_memory(conversation: str) -> list:
+    prompt = EXTRACTION_PROMPT.format(conversation=conversation)
+    raw = ask_ai_plain(prompt)
+    result = safe_json_loads(raw, default=[])
+    return result if isinstance(result, list) else []
