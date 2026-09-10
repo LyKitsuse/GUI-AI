@@ -1,13 +1,16 @@
 # voice/player.py
 #
 # Requires ffmpeg installed and on PATH — discord.FFmpegPCMAudio shells
-# out to it to decode the MP3 edge-tts hands back.
+# out to it to resample Piper's WAV to Discord's 48kHz stereo PCM.
+# Audio is written to a temp file rather than piped: BytesIO stdin is
+# unreliable with ffmpeg on Windows and often plays silence.
 
 import asyncio
-import io
+import uuid
 
 import discord
 
+import config
 from voice.tts import synthesize
 
 
@@ -27,8 +30,23 @@ async def speak(voice_client: discord.VoiceClient, text: str):
     while voice_client.is_playing():
         await asyncio.sleep(0.1)
 
-    source = discord.FFmpegPCMAudio(io.BytesIO(audio_bytes), pipe=True)
-    voice_client.play(source)
+    wav_path = config.TEMP_DIR / f"tts_{uuid.uuid4().hex}.wav"
+    wav_path.write_bytes(audio_bytes)
 
-    while voice_client.is_playing():
-        await asyncio.sleep(0.2)
+    loop = asyncio.get_running_loop()
+    done = asyncio.Event()
+
+    def after_play(error):
+        if error:
+            print("[tts] playback error:", error)
+        loop.call_soon_threadsafe(done.set)
+
+    try:
+        source = discord.FFmpegPCMAudio(str(wav_path))
+        voice_client.play(source, after=after_play)
+        await done.wait()
+    finally:
+        try:
+            wav_path.unlink(missing_ok=True)
+        except OSError:
+            pass

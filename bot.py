@@ -230,20 +230,20 @@ async def summon(ctx: discord.ApplicationContext):
         turn_counts[uid] = turn_counts.get(uid, 0) + 1
         save_chat_history(uid, f"[voice] {text}", reply, turn_counts[uid])
 
-        session = VoiceSession(voice_client, on_utterance)
-        listening = session.start()
-        voice_sessions[ctx.guild.id] = session
+    session = VoiceSession(voice_client, on_utterance)
+    listening = session.start()
+    voice_sessions[ctx.guild.id] = session
 
-        if listening:
-            await ctx.followup.send(f"Joined **{channel.name}**. I'm listening.")
-        else:
-            await ctx.followup.send(
-                f"Joined **{channel.name}**, but I can't actually hear anyone in here right now — "
-                "Discord's new voice encryption (DAVE) currently breaks live voice listening for "
-                "bots in general, pycord included. Tracking it here: "
-                "https://github.com/Pycord-Development/pycord/issues/3139\n"
-                "I can still talk out loud if you @ mention me in text while I'm in the call."
-            )
+    if listening:
+        await ctx.followup.send(f"Joined **{channel.name}**. I'm listening.")
+    else:
+        await ctx.followup.send(
+            f"Joined **{channel.name}**, but I can't actually hear anyone in here right now — "
+            "Discord's new voice encryption (DAVE) currently breaks live voice listening for "
+            "bots in general, pycord included. Tracking it here: "
+            "https://github.com/Pycord-Development/pycord/issues/3139\n"
+            "I can still talk out loud if you @ mention me in text while I'm in the call."
+        )
 
 
 @bot.slash_command(name="leave", description="Disconnect GUI from voice")

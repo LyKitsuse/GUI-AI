@@ -56,15 +56,26 @@ WHISPER_MODEL_SIZE = os.getenv("WHISPER_MODEL_SIZE", "small")
 WHISPER_DEVICE = os.getenv("WHISPER_DEVICE", "cpu")
 WHISPER_COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "int8")
 
-TTS_VOICE = os.getenv("TTS_VOICE", "en-US-AnaNeural")
 VC_SILENCE_SECONDS = _get_float("VC_SILENCE_SECONDS", 1.2)
 VC_MIN_SPEECH_MS = _get_int("VC_MIN_SPEECH_MS", 400)
+
+# Piper (local/offline TTS). Voice id format: en_US-lessac-medium
+# Browse and preview the full catalog: https://rhasspy.github.io/piper-samples/
+PIPER_VOICE = os.getenv("PIPER_VOICE", "en_US-lessac-medium")
+PIPER_LENGTH_SCALE = _get_float("PIPER_LENGTH_SCALE", 1.0)    # >1 slower, <1 faster
+PIPER_NOISE_SCALE = _get_float("PIPER_NOISE_SCALE", 0.667)     # audio variation
+PIPER_NOISE_W_SCALE = _get_float("PIPER_NOISE_W_SCALE", 0.8)    # speaking-rhythm variation
+PIPER_VOLUME = _get_float("PIPER_VOLUME", 1.0)
+PIPER_USE_CUDA = os.getenv("PIPER_USE_CUDA", "false").lower() == "true"
 
 # --- Paths ---
 BASE_DIR = Path(__file__).resolve().parent
 
 DATA_DIR = BASE_DIR / os.getenv("DATA_DIR", "data")
 DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+PIPER_MODEL_DIR = DATA_DIR / "piper_voices"
+PIPER_MODEL_DIR.mkdir(parents=True, exist_ok=True)
 
 TEMP_DIR = BASE_DIR / "temp"
 TEMP_DIR.mkdir(parents=True, exist_ok=True)
