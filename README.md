@@ -1,212 +1,126 @@
-# GUI AI
+# GUI
 
-GUI AI is a personal Discord companion powered by a locally hosted LLM
-through LM Studio, built on **pycord (py-cord)**.
+A lightweight Discord companion with a distinct personality, long-term memory
+and image reading, running entirely on local models through **LM Studio**.
+Built on **py-cord**.
 
----
+## What she does
 
-# Features
-
-- **Dialogue** — natural chat via a local LM Studio model, in DMs or by
-  @mentioning the bot in a server.
-- **Awareness** — the bot knows the server name, the channel it's in,
-  and who's in the voice channel with the speaker, and folds that into
-  every prompt.
-- **Memory** — short-term (recent turns) and long-term (facts,
-  preferences) memory per user, stored in SQLite.
-- **Study feature** — upload a PDF, DOCX, PPTX, TXT, or MD file and ask
-  questions about it.
-- **Image reading** — attach an image and the bot will look at it.
-- **Separate AI models** — dialogue and image-analysis use different
-  model slots (`CHAT_MODEL` / `VISION_MODEL`), since vision models
-  don't always follow personality/JSON instructions as reliably as
-  text models.
-- **Live voice chat** — `/summon` joins your VC, transcribes what you
-  say with local Whisper (faster-whisper), replies in the channel, and
-  speaks the reply back with TTS (edge-tts).
-
----
-
-# Project Structure
-
-```
-gui-ai/
-├── bot.py                 Main pycord bot: events + slash commands
-├── config.py               All settings, loaded once from .env
-├── personality.txt          GUI-sama's character sheet
-│
-├── ai/
-│   ├── client.py             OpenAI client pointed at LM Studio
-│   ├── chat.py                Dialogue model (CHAT_MODEL)
-│   └── vision.py               Image analysis model (VISION_MODEL)
-│
-├── core/
-│   ├── json_utils.py           Robust JSON parsing for LLM output
-│   ├── context.py               Server/channel/VC awareness
-│   └── prompt_builder.py         Combines awareness + memory + study context
-│
-├── memory/
-│   ├── long_term.py             Long-term facts (SQLite)
-│   ├── short_term.py             Recent conversation (SQLite)
-│   ├── reminders.py               Reminders (SQLite)
-│   ├── extractor.py                Pulls long-term memories out of a turn
-│   └── dm_manager.py                DM allowlist
-│
-├── study/
-│   ├── loader.py                 pdf/docx/pptx/txt/md → text
-│   ├── session.py                  Per-user uploaded document(s)
-│   └── manager.py                   Handles uploads + document context
-│
-├── tools/
-│   └── search.py                  Web search (DuckDuckGo)
-│
-└── voice/
-    ├── opus_loader.py             Portable libopus loading
-    ├── stt.py                      Local speech-to-text (faster-whisper)
-    ├── tts.py                       Text-to-speech (edge-tts)
-    ├── player.py                     Plays TTS audio into a VC
-    └── live_stt.py                    Live listen → transcribe → respond loop
-```
-
----
-
-# What changed from the old codebase
-
-- **discord.py → pycord.** Slash commands are now `@bot.slash_command()`
-  on a `discord.Bot`, no manual `CommandTree`/`tree.sync()`. Voice
-  receiving uses pycord's built-in `discord.sinks`, so the external
-  `discord-ext-voice-recv` dependency and the manual `OpusDecoder` are
-  gone.
-- **Opus loading is portable.** The old hardcoded
-  `discord.opus.load_opus(r"C:\opus\libopus.dll")` only worked on one
-  Windows machine. `voice/opus_loader.py` now searches normally and
-  falls back per-platform.
-- **Memory extraction bug fixed.** The old `extractor.py` called the
-  reply/reminder/search-wrapped `ask_ai()` and tried to parse the
-  result as a plain array of memories — it never actually extracted
-  memories correctly. It now uses a plain completion instead.
-- **Database layout consolidated.** The old code split short-term
-  memory into a root-level `memory.db` while long-term memory lived in
-  `memory/memories.db` — confusingly similar names, different folders.
-  Everything now lives under `data/` with clear names
-  (`memories.db`, `short_term.db`, `reminders.db`).
-- **`MEMORY_EXTRACT_EVERY_N_TURNS` is now actually used** to gate how
-  often memory extraction runs, instead of running (and burning an LLM
-  call) on every single message.
-- **DM allowlist is now enforced.** `DMManager` existed before but
-  `on_message` never checked it. Now the owner always gets through;
-  everyone else needs `/dmaccess`.
-- **`/search` actually works**, `/forget`, `/reminders`, and
-  `/cancelreminder` are new.
-- Removed dead/duplicate files that weren't wired to anything:
-  `reminder_extractor.py`, `conversation.py`, and the unused
-  `should_search()` helper (search-need is decided inline by the main
-  dialogue call).
-- Long replies are now truncated to Discord's 2000-character limit
-  instead of crashing the send.
-
----
-
-# Setup
-
-## 1. Install system dependencies
-
-- **Python 3.10+**
-- **ffmpeg** — required for TTS playback (`discord.FFmpegPCMAudio`).
-  Install via your package manager and make sure it's on PATH.
-- **libopus** — required for voice. On Debian/Ubuntu:
-  `sudo apt install libopus0`. On Windows/macOS this is normally
-  bundled with PyNaCl; `voice/opus_loader.py` will warn if it can't
-  find it.
-
-## 2. Install Python dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-## 3. Configure environment variables
-
-Copy `.env.example` to `.env` and fill it in:
-
-```bash
-cp .env.example .env
-```
-
-```dotenv
-DISCORD_TOKEN=your_bot_token
-OWNER_ID=your_discord_user_id
-
-LM_STUDIO_BASE_URL=http://localhost:1234/v1
-LM_STUDIO_API_KEY=lm-studio
-
-CHAT_MODEL=qwen/qwen3-vl-4b
-VISION_MODEL=qwen/qwen3-vl-4b
-```
-
-> **Never commit `.env`.** It's already in `.gitignore`.
-
-## 4. LM Studio
-
-Load a chat-capable model and a vision-capable model (they can be the
-same model), start the local server (Local Server tab → Start), and
-set `CHAT_MODEL` / `VISION_MODEL` in `.env` to whatever model IDs LM
-Studio shows.
-
-## 5. Discord Developer Portal
-
-Enable, under your bot's settings:
-
-- **Message Content Intent**
-- **Server Members Intent** (needed for VC-occupant awareness)
-
-Invite it with the `bot` and `applications.commands` scopes.
-
-## 6. Run it
-
-```bash
-python bot.py
-```
-
-The first `/summon` will download the faster-whisper model
-(`WHISPER_MODEL_SIZE`) if it isn't cached yet — that needs internet
-once, then it runs fully offline.
-
----
-
-# Commands
-
-| Command | Description |
+| Feature | How |
 |---|---|
-| `/ping` | Checks if the bot is online |
-| `/summon` | Joins your voice channel and starts listening |
-| `/leave` | Leaves voice |
-| `/search <query>` | Searches the web and summarizes an answer |
-| `/forget` | Wipes what GUI remembers about you |
-| `/reminders` | Lists your pending reminders |
-| `/cancelreminder <id>` | Cancels one of your reminders |
-| `/dmaccess <user> <allow>` | Owner-only: grant/revoke DM access |
+| Replies | @mention her (or reply to her) in a server; DM her if you're the owner or on the DM list |
+| Random DMs | Owner picks people with `/dm add`; she occasionally messages them first, using what she remembers about them |
+| Personality | `personality.txt`, edit it freely, restart to apply |
+| Long-term memory | Facts about each user, recalled by relevance, written in the background |
+| Images | Attached image goes to `VISION_MODEL`; the description is handed to `CHAT_MODEL` |
+| Voice (future) | `/join` and `/leave` scaffold plus TTS/STT hooks, off by default |
 
-You can also just talk to GUI normally — DM her, or @mention her in a
-server channel. Attach a PDF/DOCX/PPTX/TXT/MD to start a study session,
-or attach an image to have her look at it.
+## Why it's faster than before
 
----
+The old bot was slow for structural reasons, not model reasons:
 
-# Notes on the voice module
+1. **One plain-text LLM call per reply.** The old flow forced a JSON envelope
+   (reply/reminder/search), which small models handle badly, and often needed a
+   second call for search. Removed.
+2. **Nothing heavy on the reply path.** Short-term history lives in RAM. Memory
+   recall is keyword matching in SQLite (milliseconds), with no embedding model.
+3. **Memory writing is background work.** Extraction runs every few turns and
+   *waits until no reply is in flight*, so it never competes with you for the GPU.
+4. **Prompt-cache friendly.** The system prompt and history come first and rarely
+   change; time, memories and image text go in the final message. LM Studio can
+   reuse the cached prefix.
+5. **Small prompt, small output.** Condensed personality, `CHAT_MAX_TOKENS=250`,
+   8-message history, 5 recalled memories max.
+6. **Images are downscaled** (768px JPEG) before the vision model sees them.
+7. **Lean Discord setup.** No members intent, no voice libraries unless enabled.
+8. **Nothing loads until needed.** No Whisper/Piper at startup; the vision model
+   is only called when an image is attached.
 
-`voice/live_stt.py` does its own silence-based turn segmentation on top
-of pycord's raw per-packet audio callback, rather than using pycord's
-usual "record everything, get one file at the end" flow — this is the
-newest and least battle-tested part of the codebase. If turns feel
-cut off early or dragged out, tune `VC_SILENCE_SECONDS` and
-`VC_MIN_SPEECH_MS` in `.env`. If transcription comes out garbled,
-double check that your installed pycord version still hands `Sink.write()`
-16-bit PCM at 48kHz stereo (that's documented as the default, but worth
-confirming against whatever version you install).
+### LM Studio tips
+- Set `CHAT_MODEL` and `VISION_MODEL` to the **same model** if it's vision-capable
+  (e.g. `qwen/qwen3-vl-4b`): one model stays loaded, no swapping. Use two different
+  models only if you want a stronger chat model; then make sure both fit in memory,
+  or the first image after a chat will pay a model-swap delay.
+- Use an *instruct* (non-thinking) model for chat. If a model emits `<think>`
+  blocks, they are stripped, but they still cost time.
+- Keep context length modest (4096 is plenty) and disable model auto-unload/TTL.
 
----
+## What changed from the old project
 
-# License
+**Kept and reworked:** Discord bot, DMs (now an owner-managed list instead of a
+check that was never enforced), personality, long-term memory, image reading
+(separate vision model), LM Studio.
 
-Personal learning / experimentation project.
+**Removed** (not in the new scope): study/document uploads, web search, reminders,
+the JSON reply envelope, the "Filtered" keyword hack (NSFW handling is now an
+in-character line in the personality), Piper/Whisper/edge-tts voice code, and the
+per-message SQLite short-term store.
+
+**Fixed along the way:** images were always labeled `image/png` regardless of type;
+long replies are now split instead of truncated; memory extraction no longer
+duplicates facts.
+
+## Setup
+
+1. Python 3.10+.
+2. `pip install -r requirements.txt`
+   (don't also install `discord.py`; it conflicts with py-cord)
+3. `cp .env.example .env` and set `DISCORD_TOKEN`, `OWNER_ID`, `CHAT_MODEL`, `VISION_MODEL`.
+4. In LM Studio load your model(s) and start the local server.
+5. Discord Developer Portal: enable **Message Content Intent** only.
+   Invite with the `bot` and `applications.commands` scopes.
+6. `python bot.py`
+
+## Commands
+
+| Command | Who | |
+|---|---|---|
+| `/ping` | anyone | latency |
+| `/memories` | anyone | see what she remembers about you (private) |
+| `/forget` | anyone | wipe your memories |
+| `/optout`, `/optin` | anyone | stop/allow random DMs to you |
+| `/dm add <user> [random_dms]` | owner | allow DMs and (optionally) random DMs |
+| `/dm remove <user>` | owner | remove from list |
+| `/dm list` | owner | show list |
+| `/dm now <user>` | owner | trigger a random DM now (testing) |
+
+## Memory behavior
+
+- Every `MEMORY_EXTRACT_EVERY_N_TURNS` (default 4) exchanges with a user, one
+  background call extracts new lasting facts as short sentences.
+- The extractor is shown what's already known; near-duplicates are merged and
+  their importance goes up, so repeated facts get stronger instead of piling up.
+- Each user is capped at `MEMORY_MAX_PER_USER`; the weakest/oldest are pruned.
+- Recall = facts overlapping the current message + up to 2 top "core" facts.
+- Limitation: a buffered batch is lost if the bot stops before it's extracted,
+  and contradictions are not auto-resolved (use `/forget` or a future per-fact delete).
+
+## Random DM behavior
+
+Every `RANDOM_DM_CHECK_MINUTES`, outside quiet hours, each eligible target
+(cooldown `RANDOM_DM_MIN_HOURS`) gets a `RANDOM_DM_CHANCE` roll; at most one DM per
+check. Targets who close DMs are auto-disabled. Quiet hours use the bot machine's local time.
+
+## Voice roadmap
+
+Set `VOICE_ENABLED=true` and `pip install -r requirements-voice.txt` to get `/join`
+and `/leave`. Next steps:
+
+1. **TTS:** implement `voice.base.TTS` (Piper) and set `self.tts` in `cogs/voice.py`.
+   The `gui_reply` event already fires after every server reply.
+2. **STT:** implement `voice.base.STT` (faster-whisper), call it at `/join`, and in
+   `_on_utterance` reuse the `Chat._respond` pipeline. Keep both engines lazy-loaded
+   so they cost nothing until voice is used.
+   Heads-up: py-cord voice *receive* was broken by Discord's DAVE encryption when
+   this was written (Pycord-Development/pycord#3139); check its status first.
+
+## Layout
+
+```
+bot.py            entry point, wires services
+config.py         all settings (.env)
+personality.txt   her character
+core/             llm, memory, history, prompt, images, db, dm_targets, util
+cogs/             chat, commands, random_dm, voice (future)
+voice/            TTS/STT interfaces (future)
+```

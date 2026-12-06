@@ -1,0 +1,4 @@
+# Only needed once VOICE_ENABLED=true
+-r requirements.txt
+py-cord[voice]>=2.6.1  # pulls in PyNaCl + davey (Discord voice encryption)
+# Future: faster-whisper (STT), piper-tts (TTS)
