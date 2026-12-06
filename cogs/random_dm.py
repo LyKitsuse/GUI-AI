@@ -12,7 +12,7 @@ from discord.ext import commands, tasks
 
 import config
 from core import prompt
-from core.util import in_quiet_hours
+from core.util import flatten_lines, in_quiet_hours
 
 log = logging.getLogger("gui.random_dm")
 
@@ -46,6 +46,10 @@ class RandomDM(commands.Cog):
     async def _wait(self):
         await self.bot.wait_until_ready()
 
+    @staticmethod
+    def _valid(text: str) -> bool:
+        return bool(text) and len(text) <= 300 and "\n" not in text
+
     async def send_random_dm(self, user_id: int) -> tuple[bool, str]:
         bot = self.bot
         try:
@@ -59,12 +63,19 @@ class RandomDM(commands.Cog):
             bot.history.messages(dm.id), name, bot.memory.sample(str(user_id))
         )
 
+        text = ""
         try:
-            text = await bot.llm.chat(messages, max_tokens=120, temperature=0.9, background=True)
+            for temp in (0.7, 0.5):  # one retry, cooler
+                text = flatten_lines(
+                    await bot.llm.chat(messages, max_tokens=70, temperature=temp, background=True)
+                )
+                if self._valid(text) and not bot.llm.last_looped:
+                    break
+                text = ""
         except Exception as e:
             return False, f"LLM failed: {e}"
         if not text:
-            return False, "model returned nothing"
+            return False, "model output was empty or degenerate, skipped"
 
         try:
             await dm.send(text[:1900])

@@ -8,8 +8,9 @@ from collections import defaultdict
 import discord
 from discord.ext import commands
 
+import config
 from core import images, prompt
-from core.util import is_owner, split_message
+from core.util import flatten_lines, is_owner, split_message
 
 log = logging.getLogger("gui.chat")
 
@@ -81,6 +82,17 @@ class Chat(commands.Cog):
 
     # ---------- core ----------
 
+    async def _generate(self, messages: list[dict]) -> str:
+        llm = self.bot.llm
+        reply = await llm.chat(messages)
+        if llm.last_looped:  # stuck repeating itself: retry once, cooler
+            retry = await llm.chat(messages, temperature=0.5)
+            if retry and not llm.last_looped:
+                reply = retry
+        if not flatten_lines(reply):  # empty: retry once with more room to finish
+            reply = await llm.chat(messages, max_tokens=config.CHAT_MAX_TOKENS * 2, temperature=0.6)
+        return flatten_lines(reply)
+
     async def _respond(self, message, text: str, attachment) -> str:
         bot = self.bot
         speaker = message.author.display_name
@@ -102,12 +114,13 @@ class Chat(commands.Cog):
         )
 
         try:
-            reply = await bot.llm.chat(messages)
+            reply = await self._generate(messages)
         except Exception as e:
             log.error("chat failed: %s", e)
             return "my brain just timed out. is LM Studio even running?"
 
-        reply = reply or "..."
+        if not reply:  # model produced nothing twice: don't save it to history/memory
+            return "blanked out on that one. say it again?"
 
         entry = f"{speaker}: {text}"
         if image_desc:

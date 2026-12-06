@@ -17,6 +17,33 @@ def clean_reply(text: str) -> str:
     return _NAME_PREFIX.sub("", text.strip()).strip()
 
 
+def trim_loops(text: str) -> tuple[str, bool]:
+    """Stops at the first line that repeats an earlier line. Returns
+    (text before the repeat, whether a loop was found)."""
+    seen, kept = set(), []
+    for line in text.splitlines():
+        key = re.sub(r"\W+", " ", line.lower()).strip()
+        if len(key) >= 4:
+            if key in seen:
+                return "\n".join(kept).strip(), True
+            seen.add(key)
+        kept.append(line)
+    return text, False
+
+
+def flatten_lines(text: str) -> str:
+    """Joins the one-fragment-per-line style into normal flowing text.
+    Blank lines (paragraphs) and fenced code blocks are left alone."""
+    parts = re.split(r"(```.*?```)", text, flags=re.S)
+    out = []
+    for part in parts:
+        if part.startswith("```"):
+            out.append(part)
+        else:
+            out.append(re.sub(r"(?<!\n)\n(?!\n)\s*", " ", part))
+    return "".join(out).strip()
+
+
 def is_owner(user_id: int) -> bool:
     return bool(config.OWNER_ID) and user_id == config.OWNER_ID
 

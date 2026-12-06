@@ -11,7 +11,7 @@ import logging
 from openai import AsyncOpenAI
 
 import config
-from core.util import clean_reply
+from core.util import clean_reply, trim_loops
 
 log = logging.getLogger("gui.llm")
 
@@ -30,6 +30,7 @@ class LLM:
             timeout=config.LLM_TIMEOUT,
             max_retries=1,
         )
+        self.last_looped = False
         self._active = 0  # user-facing requests currently in flight
 
     async def wait_idle(self):
@@ -52,7 +53,14 @@ class LLM:
             if config.CHAT_FREQUENCY_PENALTY:
                 kwargs["frequency_penalty"] = config.CHAT_FREQUENCY_PENALTY
             resp = await self.client.chat.completions.create(**kwargs)
-            return clean_reply(resp.choices[0].message.content or "")
+            choice = resp.choices[0]
+            raw = choice.message.content or ""
+            text, looped = trim_loops(clean_reply(raw))
+            self.last_looped = looped
+            if not text:
+                log.warning("empty reply from model (finish_reason=%s, raw=%r)",
+                            choice.finish_reason, raw[:200])
+            return text
         finally:
             if not background:
                 self._active -= 1
